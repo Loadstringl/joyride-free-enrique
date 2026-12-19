@@ -171,7 +171,6 @@ class SkydiveForeground : android.app.Service() {
     fun dispatchUnchecked(method: String, p: JSONObject, done: (Boolean) -> Unit) {
         if (active !== this) return done(false)
         observe()
-        val window = target ?: return done(false)
         if (w == 0 || h == 0) {
             val cap = captureSize()
             w = cap.first
@@ -182,19 +181,24 @@ class SkydiveForeground : android.app.Service() {
             when (method) {
                 "skydive_label" -> done(controls?.announce(p.getString("text")) == true)
                 "skydive_ink" -> done(controls?.draw(p, w, h) == true)
-                "type_text" -> done(SkydiveEditor.apply(ax, window, p, p.getString("text")))
-                "press_key" -> done(when (p.getString("key").lowercase()) {
-                    "back", "esc", "escape", "browser_back", "browserback", "alt+left" ->
-                        ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-                    "spotlight" -> {
-                        val home = packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
-                        val pkg = home?.activityInfo?.packageName ?: return done(false)
-                        ax.startActivity(Intent(Intent.ACTION_ALL_APPS).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        true
+                else -> {
+                    val window = target ?: return done(false)
+                    when (method) {
+                        "type_text" -> done(SkydiveEditor.apply(ax, window, p, p.getString("text")))
+                        "press_key" -> done(when (p.getString("key").lowercase()) {
+                            "back", "esc", "escape", "browser_back", "browserback", "alt+left" ->
+                                ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                            "spotlight" -> {
+                                val home = packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
+                                val pkg = home?.activityInfo?.packageName ?: return done(false)
+                                ax.startActivity(Intent(Intent.ACTION_ALL_APPS).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                true
+                            }
+                            else -> SkydiveEditor.apply(ax, window, p, null)
+                        })
+                        else -> gesture!!.apply(method, p, w, h, done)
                     }
-                    else -> SkydiveEditor.apply(ax, window, p, null)
-                })
-                else -> gesture!!.apply(method, p, w, h, done)
+                }
             }
         } catch (_: Exception) {
             done(false)

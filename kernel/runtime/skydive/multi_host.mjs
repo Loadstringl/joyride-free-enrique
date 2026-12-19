@@ -74,3 +74,5 @@ globalThis.multiCall = function multiCall(method, payloadJson) {
       throw Error(`Unknown multiCall method: ${method}`);
   }
 };
+
+void 0;

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { kernelListProviders, kernelPrepareStep, kernelProcessResponse } from '../kernel/runtime/skydive/multi_host.mjs';
 import { safetyAssessAction, safetyAssessPlan } from '../kernel/runtime/skydive/safety.mjs';
 import { PROVIDER_CATALOG, providerSupportsVision } from '../kernel/runtime/skydive/providers.mjs';
@@ -144,11 +145,32 @@ test('Offline Demo runs instant commands with zero API key', () => {
   assert.ok(drawStep.result.steps.some(s => s.kind === 'ink'));
 });
 
-test('QuickJS concat loader compatibility holds for safety, providers, and multi_host modules', () => {
-  // Verify exact SkydiveCalls.kt concat transformation produces valid JS syntax with no collisions.
+test('QuickJS concat loader yields undefined and executes multiCall via deliverResult in bare sandbox', () => {
+  // Verify MultiProviderSession.kt concat transformation evaluates to undefined (so QuickJs.evaluate<Unit>
+  // never throws "No such type converter to convert 'com.dokar.quickjs.binding.JsObject' to 'kotlin.Unit'").
   const combined = ['safety', 'providers', 'multi_host'].map(name => {
     const src = readFileSync(new URL(`../kernel/runtime/skydive/${name}.mjs`, import.meta.url), 'utf8');
     return src.split('\n').filter(line => !line.startsWith('import ')).map(line => line.replace(/^export /, '')).join('\n');
-  }).join('\n');
-  assert.doesNotThrow(() => new Function(combined));
+  }).join('\n') + '\nvoid 0;';
+
+  let delivered = null;
+  const sandbox = Object.create(null);
+  sandbox.globalThis = sandbox;
+  sandbox.deliverResult = (s) => { delivered = s; };
+
+  const initResult = vm.runInNewContext(combined, sandbox);
+  assert.strictEqual(initResult, undefined);
+
+  const listResult = vm.runInNewContext('deliverResult(globalThis.multiCall("listProviders", "{}"));\nvoid 0;', sandbox);
+  assert.strictEqual(listResult, undefined);
+  assert.equal(typeof delivered, 'string');
+  const parsedList = JSON.parse(delivered);
+  assert.equal(parsedList.length, 10);
+
+  const payload = JSON.stringify({ config: { providerId: 'offline_demo' }, observation: { ...obs, task: 'draw highlight' } });
+  const stepResult = vm.runInNewContext(`deliverResult(globalThis.multiCall("prepareStep", ${JSON.stringify(payload)}));\nvoid 0;`, sandbox);
+  assert.strictEqual(stepResult, undefined);
+  const parsedStep = JSON.parse(delivered);
+  assert.equal(parsedStep.mode, 'steps');
+  assert.ok(parsedStep.result.steps.some(s => s.kind === 'ink'));
 });

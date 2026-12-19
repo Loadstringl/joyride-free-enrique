@@ -1,7 +1,9 @@
 package inc.`fun`.joyride.skydive
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.ColorSpace
 import android.os.Handler
@@ -15,6 +17,7 @@ import android.util.Base64
 import android.util.Log
 import android.view.Display
 import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.binding.function
 import inc.`fun`.joyride.ProviderConfig
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -43,6 +46,7 @@ internal class MultiProviderSession(
     private val history = mutableListOf<String>()
 
     private var js: QuickJs? = null
+    private var lastCallJson: String? = null
     private var liveSocket: GeminiLiveSocket? = null
     private var liveReady = false
     private var speech: SpeechRecognizer? = null
@@ -79,13 +83,18 @@ internal class MultiProviderSession(
 
     private suspend fun initKernel() {
         val engine = QuickJs.create(kernelDispatcher)
+        engine.function("deliverResult") { args ->
+            lastCallJson = args.firstOrNull() as? String
+            Unit
+        }
         fun asset(name: String) = owner.assets.open("skydive/$name").bufferedReader().use { it.readText() }
         val combined = listOf("safety.mjs", "providers.mjs", "multi_host.mjs").joinToString("\n") { file ->
             asset(file).lineSequence()
                 .filterNot { it.startsWith("import ") }
                 .joinToString("\n") { it.removePrefix("export ") }
         }
-        engine.evaluate<Unit>(combined)
+        // End with void 0 so QuickJS yields undefined -> Unit instead of the globalThis.multiCall function object.
+        engine.evaluate<Unit>(combined + "\nvoid 0;")
         js = engine
     }
 
@@ -94,7 +103,10 @@ internal class MultiProviderSession(
             val engine = js ?: error("Brain closed")
             val mLiteral = JSONObject.quote(method)
             val pLiteral = JSONObject.quote(payload.toString())
-            val raw = engine.evaluate<String>("globalThis.multiCall($mLiteral, $pLiteral)")
+            lastCallJson = null
+            engine.evaluate<Unit>("deliverResult(globalThis.multiCall($mLiteral, $pLiteral));\nvoid 0;")
+            val raw = lastCallJson ?: error("Kernel returned empty payload")
+            lastCallJson = null
             JSONObject(raw)
         }
 
@@ -121,6 +133,10 @@ internal class MultiProviderSession(
 
     private fun listenNextVoiceTurn() {
         if (closed || busy) return
+        if (owner.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            owner.showBanner("Allow mic in Joyride, or use Type task")
+            return
+        }
         if (!SpeechRecognizer.isRecognitionAvailable(owner)) {
             owner.showBanner("Speech recognition unavailable on device")
             return
@@ -140,6 +156,16 @@ internal class MultiProviderSession(
             override fun onEvent(eventType: Int, params: Bundle?) {}
             override fun onError(error: Int) {
                 if (closed || !voiceLoop) return
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    owner.showBanner("Microphone permission required for voice")
+                    return
+                }
+                if (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                    error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+                ) {
+                    owner.showBanner("Speech recognition unavailable — try Type task")
+                    return
+                }
                 // Restart silently on no-match/timeout so voice stays responsive.
                 main.postDelayed({ if (!closed && !busy) listenNextVoiceTurn() }, 700)
             }
@@ -271,7 +297,16 @@ internal class MultiProviderSession(
             .put("history", JSONArray(history))
     }
 
-    private suspend fun captureScreenBase64(targetW: Int, targetH: Int): String =
+    private suspend fun captureScreenBase64(targetW: Int, targetH: Int): String {
+        val (firstImg, firstErr) = takeScreenshotOnce(targetW, targetH)
+        if (firstErr == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT && !closed) {
+            delay(450)
+            return takeScreenshotOnce(targetW, targetH).first
+        }
+        return firstImg
+    }
+
+    private suspend fun takeScreenshotOnce(targetW: Int, targetH: Int): Pair<String, Int?> =
         suspendCancellableCoroutine { cont ->
             ax.takeScreenshot(
                 Display.DEFAULT_DISPLAY,
@@ -301,11 +336,11 @@ internal class MultiProviderSession(
                         } catch (_: Exception) {
                             ""
                         }
-                        if (cont.isActive) cont.resume(b64)
+                        if (cont.isActive) cont.resume(b64 to null)
                     }
 
                     override fun onFailure(errorCode: Int) {
-                        if (cont.isActive) cont.resume("")
+                        if (cont.isActive) cont.resume("" to errorCode)
                     }
                 },
             )
