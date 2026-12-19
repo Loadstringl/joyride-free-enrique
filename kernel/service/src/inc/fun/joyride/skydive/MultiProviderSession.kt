@@ -42,12 +42,20 @@ internal class MultiProviderSession(
     private val voiceLoop: Boolean,
     private val captureSize: Pair<Int, Int>,
 ) : AutoCloseable {
+    companion object {
+        @Volatile private var cachedBundleCode: String? = null
+        private const val MAX_CONVERSATION_MESSAGES = 6
+        private const val MAX_ACTION_REPAIRS = 1
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private val kernelDispatcher = Executors.newSingleThreadExecutor { Thread(it, "Joyride-Brain") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + kernelDispatcher)
+    private val providerStore by lazy { ProviderConfig(owner) }
     private val confirmOverlay = SkydiveConfirmOverlay(ax)
     private val history = mutableListOf<String>()
-    private val activeConfig = JSONObject(configJson.toString())
+    private val conversationHistory = ArrayDeque<Pair<String, String>>(MAX_CONVERSATION_MESSAGES + 2)
+    private val activeConfig = JSONObject(configJson.toString()).put("stream", true)
     private val failedModels = mutableSetOf<String>()
 
     private class HttpStatusException(val status: Int, val body: String, message: String) : IOException(message)
@@ -63,6 +71,7 @@ internal class MultiProviderSession(
     @Volatile private var closed = false
     @Volatile private var busy = false
     @Volatile private var lastFailureReason: String? = null
+    @Volatile private var lastSpokenLen = 0
 
     fun start() {
         main.post {
@@ -90,17 +99,35 @@ internal class MultiProviderSession(
         }
     }
 
+    private fun stripImportsAndExports(src: String): String {
+        val out = StringBuilder(src.length)
+        var inImport = false
+        for (line in src.lineSequence()) {
+            val trimmed = line.trimStart()
+            if (inImport) {
+                if (trimmed.endsWith(";")) inImport = false
+                continue
+            }
+            if (trimmed.startsWith("import ")) {
+                if (!trimmed.endsWith(";")) inImport = true
+                continue
+            }
+            out.append(line.removePrefix("export ")).append('\n')
+        }
+        return out.toString()
+    }
+
     private suspend fun initKernel() {
         val engine = QuickJs.create(kernelDispatcher)
         engine.function("deliverResult") { args ->
             lastCallJson = args.firstOrNull() as? String
             Unit
         }
-        fun asset(name: String) = owner.assets.open("skydive/$name").bufferedReader().use { it.readText() }
-        val combined = listOf("safety.mjs", "providers.mjs", "multi_host.mjs").joinToString("\n") { file ->
-            asset(file).lineSequence()
-                .filterNot { it.startsWith("import ") }
-                .joinToString("\n") { it.removePrefix("export ") }
+        val combined = cachedBundleCode ?: run {
+            fun asset(name: String) = owner.assets.open("skydive/$name").bufferedReader().use { it.readText() }
+            listOf("safety.mjs", "providers.mjs", "multi_host.mjs").joinToString("\n") { file ->
+                stripImportsAndExports(asset(file))
+            }.also { cachedBundleCode = it }
         }
         // End with void 0 so QuickJS yields undefined -> Unit instead of the globalThis.multiCall function object.
         engine.evaluate<Unit>(combined + "\nvoid 0;")
@@ -135,7 +162,12 @@ internal class MultiProviderSession(
                 main.post { if (!closed) listenNextVoiceTurn() }
             } else if (!closed && initialTask.isNotEmpty()) {
                 val failure = lastFailureReason
-                delay(if (failure != null) 2500L else 1200L)
+                val waitMs = when {
+                    failure != null -> 2500L
+                    lastSpokenLen > 0 -> (lastSpokenLen * 48L).coerceIn(1500L, 6500L)
+                    else -> 1200L
+                }
+                delay(waitMs)
                 main.post { if (!closed) owner.end(failure) }
             }
         }
@@ -207,40 +239,71 @@ internal class MultiProviderSession(
     private fun activeModelShort(): String =
         activeConfig.optString("model").ifBlank { "AI" }.substringAfterLast('/')
 
+    private fun appendConversationTurn(role: String, text: String) {
+        val clipped = text.trim().take(280)
+        if (clipped.isEmpty()) return
+        conversationHistory.addLast(role to clipped)
+        while (conversationHistory.size > MAX_CONVERSATION_MESSAGES) {
+            conversationHistory.removeFirst()
+        }
+    }
+
+    private fun conversationHistoryJson(): JSONArray = JSONArray().apply {
+        for ((role, text) in conversationHistory) {
+            put(JSONObject().put("role", role).put("text", text))
+        }
+    }
+
     private suspend fun executeGoal(task: String) {
         busy = true
         lastFailureReason = null
+        lastSpokenLen = 0
         history.clear()
         var lastError = ""
         try {
-            if (initialTask.isNotEmpty()) delay(150)
+            if (initialTask.isNotEmpty()) delay(100)
             val maxSteps = if (activeConfig.optString("providerId") == "offline_demo") 1 else 12
+            var repairAttempts = 0
             for (step in 1..maxSteps) {
                 if (closed || !currentCoroutineContext().isActive) break
-                val needInitialImage = step > 1 || lastError.isNotEmpty()
-                var obs = captureObservation(task, step, lastError, includeImage = needInitialImage)
+                val forceDevice = step > 1 || lastError.isNotEmpty()
+                val intentInfo = callKernel(
+                    "classifyIntent",
+                    JSONObject().put("config", activeConfig).put(
+                        "observation",
+                        JSONObject()
+                            .put("task", task)
+                            .put("step", step)
+                            .put("lastError", lastError)
+                            .put("forceDeviceMode", forceDevice),
+                    ),
+                )
+                val needsScreen = intentInfo.optBoolean("needsScreenContext", true)
+                val needVision = intentInfo.optBoolean("visionEnabled", false)
+                val isConvIntent = intentInfo.optString("intent") == "conversation" && !forceDevice
+
+                val obs = captureObservation(
+                    task = task,
+                    step = step,
+                    lastError = lastError,
+                    includeScreenTree = needsScreen,
+                    includeImage = needsScreen && needVision,
+                    isConversation = isConvIntent,
+                )
                 lastError = ""
-                var prepared = callKernel(
+                val prepared = callKernel(
                     "prepareStep",
                     JSONObject().put("config", activeConfig).put("observation", obs),
                 )
-                if (!needInitialImage && prepared.optString("mode") != "steps" && prepared.optBoolean("visionEnabled", false)) {
-                    val img = captureScreenBase64(captureSize.first, captureSize.second)
-                    if (img.isNotEmpty()) {
-                        obs.put("screenshotBase64", img)
-                        prepared = callKernel(
-                            "prepareStep",
-                            JSONObject().put("config", activeConfig).put("observation", obs),
-                        )
-                    }
-                }
-                val responseObj = when (prepared.getString("mode")) {
+                val isConversation = prepared.optBoolean("conversation", false)
+                var responseObj = when (prepared.getString("mode")) {
                     "steps" -> prepared.getJSONObject("result")
                     "http" -> {
                         val pid = activeConfig.optString("providerId")
                         val shortName = ProviderConfig.spec(pid).shortName
-                        owner.showBanner("Thinking ($shortName · ${activeModelShort()})...")
-                        val rawBody = postHttpWithModelFallback(prepared.getJSONObject("request"), obs)
+                        if (!isConversation) owner.showBanner("Thinking ($shortName · ${activeModelShort()})...")
+                        val req = prepared.getJSONObject("request")
+                        val rawBody = postHttpWithModelFallback(req, obs, isConversation)
                         callKernel(
                             "processResponse",
                             JSONObject()
@@ -262,6 +325,44 @@ internal class MultiProviderSession(
                     }
                     else -> error("Unsupported runner mode")
                 }
+
+                // Controlled 1-shot regeneration if the model emitted an invalid or missing-type action.
+                if (!responseObj.optBoolean("valid", true)) {
+                    val code = responseObj.optString("errorCode", "INVALID_ACTION")
+                    val errMsg = responseObj.optString("errorMessage", "Invalid action payload")
+                    val payloadStruct = responseObj.optString("payloadSummary", "{}")
+                    Log.w("Joyride", "Action validation failed ($code): $errMsg | struct=$payloadStruct")
+                    if (repairAttempts < MAX_ACTION_REPAIRS && !isConversation && !closed) {
+                        repairAttempts++
+                        owner.showBanner("Fixing AI action format...")
+                        val repairObs = JSONObject(obs.toString())
+                            .put("lastError", responseObj.optString("repairInstruction", errMsg))
+                            .put("forceDeviceMode", true)
+                        val repairPrep = callKernel(
+                            "prepareStep",
+                            JSONObject().put("config", activeConfig).put("observation", repairObs),
+                        )
+                        if (repairPrep.optString("mode") == "http") {
+                            val repairRaw = postHttpWithModelFallback(repairPrep.getJSONObject("request"), repairObs, false)
+                            responseObj = callKernel(
+                                "processResponse",
+                                JSONObject()
+                                    .put("config", activeConfig)
+                                    .put("rawPayload", repairRaw)
+                                    .put("observation", repairObs),
+                            )
+                        }
+                    }
+                }
+
+                if (!responseObj.optBoolean("valid", true)) {
+                    val code = responseObj.optString("errorCode", "INVALID_ACTION")
+                    val errMsg = responseObj.optString("errorMessage", "Invalid action payload")
+                    val payloadStruct = responseObj.optString("payloadSummary", "{}")
+                    Log.w("Joyride", "Action regeneration failed ($code): $errMsg | struct=$payloadStruct")
+                    error("$errMsg (regeneration rejected)")
+                }
+                repairAttempts = 0
 
                 val confirmObj = responseObj.optJSONObject("requiresConfirm")
                 if (confirmObj != null) {
@@ -288,8 +389,13 @@ internal class MultiProviderSession(
                     }
                 }
 
+                if (isConversation && say.isNotEmpty()) {
+                    appendConversationTurn("user", task)
+                    appendConversationTurn("assistant", say)
+                }
                 if (label.isNotEmpty()) history.add(label)
                 if (say.isNotEmpty()) {
+                    lastSpokenLen = say.length
                     owner.showBanner(say)
                     speak(say)
                 }
@@ -310,7 +416,7 @@ internal class MultiProviderSession(
     }
 
     private fun describeError(e: Exception): Pair<String, String> {
-        val raw = ProviderConfig(owner).redactSecrets(e.message ?: e.javaClass.simpleName)
+        val raw = providerStore.redactSecrets(e.message ?: e.javaClass.simpleName)
         return when {
             e is SocketTimeoutException || raw.contains("timeout", ignoreCase = true) || raw.contains("timed out", ignoreCase = true) ->
                 "AI request timed out — check internet or try a faster model" to "AI server timed out."
@@ -324,17 +430,26 @@ internal class MultiProviderSession(
         }
     }
 
-    private suspend fun captureObservation(task: String, step: Int, lastError: String, includeImage: Boolean = true): JSONObject {
+    private suspend fun captureObservation(
+        task: String,
+        step: Int,
+        lastError: String,
+        includeScreenTree: Boolean = true,
+        includeImage: Boolean = true,
+        isConversation: Boolean = false,
+    ): JSONObject {
         val cw = captureSize.first
         val ch = captureSize.second
         val pid = activeConfig.optString("providerId")
-        val jpegB64 = if (includeImage && pid != "offline_demo" && pid != "deepseek") {
+        val jpegB64 = if (includeScreenTree && includeImage && pid != "offline_demo" && pid != "deepseek") {
             captureScreenBase64(cw, ch)
         } else ""
-        val (pkg, elements) = withContext(Dispatchers.Main) {
-            val screen = owner.currentScreenBounds()
-            AccessibilityTree.snapshot(ax, owner.packageName, screen, cw, ch)
-        }
+        val (pkg, elements) = if (includeScreenTree) {
+            withContext(Dispatchers.Main) {
+                val screen = owner.currentScreenBounds()
+                AccessibilityTree.snapshot(ax, owner.packageName, screen, cw, ch)
+            }
+        } else "" to JSONArray()
         return JSONObject()
             .put("task", task)
             .put("step", step)
@@ -344,7 +459,9 @@ internal class MultiProviderSession(
             .put("screenshotBase64", jpegB64)
             .put("elements", elements)
             .put("lastError", lastError)
-            .put("history", JSONArray(history))
+            .put("conversation", isConversation)
+            .put("conversationHistory", conversationHistoryJson())
+            .put("history", JSONArray(history.takeLast(5)))
     }
 
     private suspend fun captureScreenBase64(targetW: Int, targetH: Int): String {
@@ -440,9 +557,16 @@ internal class MultiProviderSession(
         return if (changed) copy else null
     }
 
-    private suspend fun postHttpWithModelFallback(initialReq: JSONObject, obs: JSONObject): String {
+    private fun isPermanentModelError(err: HttpStatusException): Boolean {
+        if (err.status == 404 || err.status == 410) return true
+        if (err.status != 400) return false
+        val l = err.body.lowercase()
+        return listOf("no longer available", "not found", "deprecated", "does not exist", "unknown model").any { l.contains(it) }
+    }
+
+    private suspend fun postHttpWithModelFallback(initialReq: JSONObject, obs: JSONObject, isConversation: Boolean): String {
         return try {
-            postHttpWithOptionalFieldRetry(initialReq)
+            postHttpWithOptionalFieldRetry(initialReq, isConversation)
         } catch (firstErr: Exception) {
             val shouldFallback = when (firstErr) {
                 is HttpStatusException -> isModelDeprecatedOrOverloaded(firstErr.status, firstErr.body)
@@ -450,6 +574,7 @@ internal class MultiProviderSession(
                 else -> false
             }
             if (!shouldFallback) throw firstErr
+            val permanentChange = firstErr is HttpStatusException && isPermanentModelError(firstErr)
             val pid = activeConfig.optString("providerId")
             val cur = activeConfig.optString("model")
             failedModels += cur
@@ -468,8 +593,8 @@ internal class MultiProviderSession(
                 )
                 if (retryPrepared.optString("mode") != "http") continue
                 try {
-                    val body = postHttpWithOptionalFieldRetry(retryPrepared.getJSONObject("request"))
-                    ProviderConfig(owner).setModel(pid, candidate)
+                    val body = postHttpWithOptionalFieldRetry(retryPrepared.getJSONObject("request"), isConversation)
+                    if (permanentChange) providerStore.setModel(pid, candidate)
                     return body
                 } catch (err: HttpStatusException) {
                     if (!isModelDeprecatedOrOverloaded(err.status, err.body)) throw err
@@ -492,8 +617,8 @@ internal class MultiProviderSession(
                     )
                     if (retryPrepared.optString("mode") != "http") continue
                     try {
-                        val body = postHttpWithOptionalFieldRetry(retryPrepared.getJSONObject("request"))
-                        ProviderConfig(owner).setModel(pid, candidate)
+                        val body = postHttpWithOptionalFieldRetry(retryPrepared.getJSONObject("request"), isConversation)
+                        if (permanentChange) providerStore.setModel(pid, candidate)
                         return body
                     } catch (err: HttpStatusException) {
                         if (!isModelDeprecatedOrOverloaded(err.status, err.body)) throw err
@@ -510,21 +635,21 @@ internal class MultiProviderSession(
         }
     }
 
-    private suspend fun postHttpWithOptionalFieldRetry(req: JSONObject): String {
+    private suspend fun postHttpWithOptionalFieldRetry(req: JSONObject, isConversation: Boolean): String {
         return try {
-            postHttpWithTransientRetry(req)
+            postHttpWithTransientRetry(req, isConversation)
         } catch (err: HttpStatusException) {
             val patched = if (err.status == 400) stripRejectedOptionalFields(req, err.body) else null
-            if (patched != null) postHttpWithTransientRetry(patched) else throw err
+            if (patched != null) postHttpWithTransientRetry(patched, isConversation) else throw err
         }
     }
 
-    private suspend fun postHttpWithTransientRetry(req: JSONObject): String {
+    private suspend fun postHttpWithTransientRetry(req: JSONObject, isConversation: Boolean): String {
         return try {
-            postHttp(req)
+            postHttp(req, streamConversation = isConversation)
         } catch (e: EOFException) {
             if (closed) throw e
-            postHttp(req, forceClose = true)
+            postHttp(req, forceClose = true, streamConversation = isConversation)
         }
     }
 
@@ -569,19 +694,49 @@ internal class MultiProviderSession(
                     .put("model", restConfig.getString("model"))
                     .put("baseUrl", restConfig.getString("baseUrl"))
                 owner.showBanner("Live unavailable — switched to Gemini Flash")
-                return postHttpWithModelFallback(restPrep.getJSONObject("request"), obs)
+                return postHttpWithModelFallback(restPrep.getJSONObject("request"), obs, false)
             }
             activeConfig.put("model", cur)
             throw lastErr
         }
     }
 
-    private suspend fun postHttp(req: JSONObject, forceClose: Boolean = false): String = withContext(Dispatchers.IO) {
+    private fun extractSseDelta(rawJson: String): String {
+        val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return ""
+        // Gemini SSE format
+        val parts = obj.optJSONArray("candidates")?.optJSONObject(0)
+            ?.optJSONObject("content")?.optJSONArray("parts")
+        if (parts != null) {
+            return buildString {
+                for (i in 0 until parts.length()) {
+                    val p = parts.optJSONObject(i) ?: continue
+                    if (!p.optBoolean("thought", false)) append(p.optString("text"))
+                }
+            }
+        }
+        // Anthropic SSE format
+        if (obj.optString("type") == "content_block_delta") {
+            val d = obj.optJSONObject("delta")
+            if (d?.optString("type") == "text_delta") return d.optString("text")
+        }
+        // OpenAI / OpenRouter / Groq / DeepSeek / Ollama SSE format
+        val choice = obj.optJSONArray("choices")?.optJSONObject(0)
+        val deltaText = choice?.optJSONObject("delta")?.optString("content").orEmpty()
+        if (deltaText.isNotEmpty()) return deltaText
+        return choice?.optJSONObject("message")?.optString("content").orEmpty()
+    }
+
+    private suspend fun postHttp(
+        req: JSONObject,
+        forceClose: Boolean = false,
+        streamConversation: Boolean = false,
+    ): String = withContext(Dispatchers.IO) {
+        val t0 = System.nanoTime()
         val url = URL(req.getString("url"))
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = req.optString("method", "POST")
             connectTimeout = 8_000
-            readTimeout = 14_000
+            readTimeout = 20_000
             doOutput = true
             useCaches = false
             if (forceClose) setRequestProperty("Connection", "close")
@@ -596,11 +751,55 @@ internal class MultiProviderSession(
             conn.outputStream.use { it.write(bytes) }
             val status = conn.responseCode
             val stream = if (status in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val contentType = conn.contentType.orEmpty().lowercase()
             if (status !in 200..299) {
-                throw HttpStatusException(status, body, "HTTP $status: ${body.take(180)}")
+                val errBody = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                throw HttpStatusException(status, errBody, "HTTP $status: ${errBody.take(180)}")
             }
-            body
+            if (req.optBoolean("stream", false) || contentType.contains("text/event-stream")) {
+                val acc = StringBuilder()
+                val rawFallback = StringBuilder()
+                var sawSse = contentType.contains("text/event-stream")
+                var ttftMs = -1L
+                var lastBannerUpdateMs = 0L
+                stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                    while (!closed) {
+                        val line = reader.readLine() ?: break
+                        if (!sawSse) {
+                            if (line.startsWith("data:") || line.startsWith("event:")) {
+                                sawSse = true
+                            } else {
+                                if (line.isNotBlank()) rawFallback.append(line).append('\n')
+                                continue
+                            }
+                        }
+                        if (!line.startsWith("data:")) continue
+                        val payload = line.removePrefix("data:").trim()
+                        if (payload.isEmpty() || payload == "[DONE]") continue
+                        val delta = extractSseDelta(payload)
+                        if (delta.isNotEmpty()) {
+                            if (ttftMs < 0L) ttftMs = (System.nanoTime() - t0) / 1_000_000L
+                            acc.append(delta)
+                            if (streamConversation) {
+                                val nowMs = System.currentTimeMillis()
+                                if (nowMs - lastBannerUpdateMs >= 160L) {
+                                    lastBannerUpdateMs = nowMs
+                                    owner.showBanner(acc.toString().take(140))
+                                }
+                            }
+                        }
+                    }
+                }
+                val totalMs = (System.nanoTime() - t0) / 1_000_000L
+                Log.i("Joyride", "API stream: ttft=${if (ttftMs < 0) totalMs else ttftMs}ms total=${totalMs}ms")
+                if (!sawSse && rawFallback.isNotEmpty()) rawFallback.toString()
+                else JSONObject().put("streamedText", acc.toString()).toString()
+            } else {
+                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val totalMs = (System.nanoTime() - t0) / 1_000_000L
+                Log.i("Joyride", "API buffered: total=${totalMs}ms")
+                body
+            }
         } finally {
             conn.disconnect()
         }

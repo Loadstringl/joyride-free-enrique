@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { kernelListProviders, kernelPrepareStep, kernelProcessResponse } from '../kernel/runtime/skydive/multi_host.mjs';
+import { kernelClassifyIntent, kernelListProviders, kernelPrepareStep, kernelProcessResponse } from '../kernel/runtime/skydive/multi_host.mjs';
 import { safetyAssessAction, safetyAssessPlan } from '../kernel/runtime/skydive/safety.mjs';
-import { PROVIDER_CATALOG, providerSupportsVision } from '../kernel/runtime/skydive/providers.mjs';
+import { PROVIDER_CATALOG, extractStreamDelta, providerSupportsVision, summarizePayloadStructure, validatePlanActions } from '../kernel/runtime/skydive/providers.mjs';
 
 const sampleElements = [
   { id: 1, role: 'Button', label: 'Settings', x: 270, y: 200, w: 120, h: 60, clickable: true },
@@ -205,4 +205,105 @@ test('QuickJS concat loader yields undefined and executes multiCall via deliverR
   const parsedStep = JSON.parse(delivered);
   assert.equal(parsedStep.mode, 'steps');
   assert.ok(parsedStep.result.steps.some(s => s.kind === 'ink'));
+});
+
+test('Conversation short-path skips vision/planning overhead and streams plain text across consecutive turns', () => {
+  const simpleIntent = kernelClassifyIntent({ providerId: 'gemini', apiKey: 'AIza-test' }, { step: 1, task: 'hello how are you?' });
+  assert.equal(simpleIntent.intent, 'conversation');
+  assert.equal(simpleIntent.needsScreenContext, false);
+  assert.equal(simpleIntent.visionEnabled, false);
+
+  const prep = kernelPrepareStep(
+    { providerId: 'gemini', apiKey: 'AIza-test', stream: true },
+    {
+      step: 1,
+      task: 'And when was he born?',
+      conversationHistory: [
+        { role: 'user', text: 'Who created Python?' },
+        { role: 'assistant', text: 'Guido van Rossum created Python.' },
+      ],
+    },
+  );
+  assert.equal(prep.mode, 'http');
+  assert.equal(prep.conversation, true);
+  assert.equal(prep.visionEnabled, false);
+  assert.ok(prep.request.url.includes(':streamGenerateContent?alt=sse'));
+  assert.equal(prep.request.body.generationConfig.responseMimeType, undefined);
+  assert.equal(prep.request.body.contents.length, 3);
+  assert.equal(prep.request.body.contents[0].role, 'user');
+  assert.equal(prep.request.body.contents[1].role, 'model');
+
+  // Complex reasoning preserves higher output token cap and does not force MINIMAL thinking degradation.
+  const complex = kernelPrepareStep(
+    { providerId: 'gemini', apiKey: 'AIza-test', model: 'gemini-3.8-flash', stream: true },
+    { step: 1, task: 'Compare quick sort vs merge sort and derive their space complexity' },
+  );
+  assert.equal(complex.conversation, true);
+  assert.equal(complex.request.body.generationConfig.maxOutputTokens, 4096);
+  assert.equal(complex.request.body.generationConfig.thinkingConfig, undefined);
+
+  assert.equal(extractStreamDelta('gemini', { candidates: [{ content: { parts: [{ text: 'Hello ' }] } }] }), 'Hello ');
+  assert.equal(extractStreamDelta('openai', { choices: [{ delta: { content: 'world' } }] }), 'world');
+  assert.equal(extractStreamDelta('claude', { type: 'content_block_delta', delta: { type: 'text_delta', text: '!' } }), '!');
+
+  const parsedChat = kernelProcessResponse({ providerId: 'gemini' }, { streamedText: 'Hello there!' }, { conversation: true });
+  assert.equal(parsedChat.valid, true);
+  assert.equal(parsedChat.done, true);
+  assert.deepEqual(parsedChat.steps, []);
+  assert.equal(parsedChat.say, 'Hello there!');
+});
+
+test('Canonical schema rejects missing action type and unknown actions safely without silent execution', () => {
+  // Missing action type: { x: 100, y: 200 }
+  const missingType = kernelProcessResponse(
+    { providerId: 'gemini' },
+    { candidates: [{ content: { parts: [{ text: JSON.stringify({
+      label: 'Tapping secret',
+      actions: [{ x: 100, y: 200, text: 'super-secret-value-123456' }],
+    }) }] } }] },
+    obs,
+  );
+  assert.equal(missingType.valid, false);
+  assert.equal(missingType.errorCode, 'MISSING_ACTION_TYPE');
+  assert.deepEqual(missingType.steps, []);
+  assert.equal(missingType.payloadSummary, '{x:number,y:number,text:string}');
+  assert.ok(!missingType.payloadSummary.includes('super-secret-value'));
+  assert.ok(missingType.repairInstruction.includes('MISSING_ACTION_TYPE'));
+
+  // Unknown action type: { type: 'fly_to_mars' }
+  const unknownType = kernelProcessResponse(
+    { providerId: 'gemini' },
+    { candidates: [{ content: { parts: [{ text: JSON.stringify({
+      label: 'Invalid tool',
+      actions: [{ type: 'fly_to_mars', target: 'mars' }],
+    }) }] } }] },
+    obs,
+  );
+  assert.equal(unknownType.valid, false);
+  assert.equal(unknownType.errorCode, 'UNKNOWN_ACTION_TYPE');
+  assert.deepEqual(unknownType.steps, []);
+
+  // Safety gate also blocks unknown action types directly.
+  const safetyUnknown = safetyAssessAction({ type: 'shell_exec', cmd: 'id' }, { elements: sampleElements });
+  assert.equal(safetyUnknown.verdict, 'deny');
+  assert.ok(safetyUnknown.reason.includes('Unknown action type'));
+
+  // Missing element target rejected safely.
+  const badTarget = validatePlanActions({ actions: [{ type: 'tap_element', element: 999 }] }, obs);
+  assert.equal(badTarget.valid, false);
+  assert.equal(badTarget.errorCode, 'INVALID_ACTION_TARGET');
+
+  // Redacted structure never exposes string values.
+  const summary = summarizePayloadStructure({ type: 'open_app', app: 'SecretApp', apiKey: 'AIzaSySecret123456' });
+  assert.ok(!summary.includes('AIzaSySecret'));
+  assert.ok(!summary.includes('SecretApp'));
+
+  // Conversational answer inside device_task with zero actions terminates cleanly (no 12x loop).
+  const zeroActionReply = kernelProcessResponse(
+    { providerId: 'gemini' },
+    { candidates: [{ content: { parts: [{ text: JSON.stringify({ label: 'Done', say: 'Here you go.', done: false, actions: [] }) }] } }] },
+    obs,
+  );
+  assert.equal(zeroActionReply.valid, true);
+  assert.equal(zeroActionReply.done, true);
 });

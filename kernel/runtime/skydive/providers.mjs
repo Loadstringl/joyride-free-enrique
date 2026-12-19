@@ -2,6 +2,8 @@
 // Supports ChatGPT Pro Skydive plus free/BYOK Gemini, Gemini Live, Claude,
 // OpenAI API, DeepSeek, OpenRouter (:free models), Groq, Ollama & Offline Demo.
 
+import { SAFETY_REGISTERED_ACTION_TYPES } from './safety.mjs';
+
 export const PROVIDER_CATALOG = Object.freeze({
   gemini: {
     id: 'gemini',
@@ -178,6 +180,27 @@ export function providerSupportsVision(config) {
   return true;
 }
 
+export const CONVERSATION_SYSTEM_PROMPT =
+  'You are Joy, a fast, helpful AI voice assistant. Give clear, accurate, concise answers in plain text without markdown clutter.';
+
+const DEVICE_INTENT_HINTS =
+  /\b(?:screen|screenshot|display|wallpaper|icon|button|page|window|battery|notification|notifications|wifi|wi-fi|bluetooth|hotspot|brightness|volume|flashlight|torch|tap|click|press|touch|double[\s-]?tap|long[\s-]?press|swipe|scroll|drag|type|open|launch|start|close|install|uninstall|settings|camera|dial|call|message|msg|sms|whatsapp|instagram|youtube|chrome|gmail|telegram|play\s+|search\s+(?:on|in)\b|draw|circle|highlight|clear\s+ink|go\s+back|go\s+home|recents?|back\s+jao|home\s+jao|kholo|chalao|dabao|bhejo|dikhao\s+screen|kya\s+khula)\b/i;
+
+const COMPLEX_REASONING_HINTS =
+  /\b(?:explain|compare|analyze|analyse|derive|prove|debug|architect|design|difference\s+between|step[\s-]by[\s-]step|why\s+does|how\s+does|complexity|algorithm|code|write\s+a\s+(?:program|function|script|essay))\b/i;
+
+export function classifyTaskIntent(task, observation = {}) {
+  const raw = String(task || '').trim();
+  if (!raw) return 'device_task';
+  if (observation?.step > 1 || observation?.lastError || observation?.forceDeviceMode) {
+    return 'device_task';
+  }
+  const fast = tryInstantFastPlan(raw, observation);
+  if (fast) return 'instant_action';
+  if (!DEVICE_INTENT_HINTS.test(raw)) return 'conversation';
+  return 'device_task';
+}
+
 export function providerFormatElements(elements = []) {
   if (!Array.isArray(elements) || !elements.length) return '(no UI elements)';
   const useful = elements.filter(e => e.clickable || e.editable || e.scrollable || e.label || e.text || e.desc);
@@ -195,11 +218,35 @@ export function providerFormatElements(elements = []) {
 
 export function providerSystemPrompt(screenWidth, screenHeight) {
   return [
-    `You are Joy, a super-fast Android assistant. Screen coords: 0<=x<${screenWidth}, 0<=y<${screenHeight}.`,
-    'Reply ONLY one compact JSON: {"label":"HUD","say":"short reply","done":false,"actions":[...]}',
-    'Actions: tap_element{element}, tap{x,y}, double_tap{x,y}, long_press{x,y}, type_element{element,text}, type{text}, swipe{from_x,from_y,to_x,to_y}, scroll{dy,dx}, key{key:back|home|recents|enter|spotlight}, open_app{app}, ink{xy,color}, ink_text{x,y,text}, clear_ink, wait{ms}.',
-    'Prefer tap_element/open_app. Never guess passwords/OTPs. Keep batches short (1-3 steps). Set done:true when finished.',
+    `You are Joy, a fast Android assistant. Screen coords: 0<=x<${screenWidth}, 0<=y<${screenHeight}.`,
+    'Reply ONLY with one valid JSON object: {"label":"HUD","say":"short reply","done":false,"actions":[...]}',
+    'Every item in "actions" MUST be an object with explicit string "type" from the canonical schema:',
+    '- {"type":"tap_element","element":ID}',
+    '- {"type":"tap","x":X,"y":Y} | {"type":"double_tap","x":X,"y":Y} | {"type":"long_press","x":X,"y":Y}',
+    '- {"type":"type_element","element":ID,"text":"STRING"} | {"type":"type","text":"STRING"}',
+    '- {"type":"swipe","from_x":X1,"from_y":Y1,"to_x":X2,"to_y":Y2} | {"type":"drag","from_x":X1,"from_y":Y1,"to_x":X2,"to_y":Y2}',
+    '- {"type":"scroll","dy":400,"dx":0}',
+    '- {"type":"key","key":"back"|"home"|"recents"|"enter"|"spotlight"}',
+    '- {"type":"open_app","app":"Chrome"}',
+    '- {"type":"ink","xy":[x1,y1,x2,y2],"color":"blue"} | {"type":"ink_text","x":X,"y":Y,"text":"Label"} | {"type":"clear_ink"}',
+    '- {"type":"wait","ms":400}',
+    'Prefer tap_element/open_app. Never guess passwords/OTPs. Set done:true when finished or when no action is needed.',
   ].join('\n');
+}
+
+function buildConversationMessages(task, conversationHistory = []) {
+  const msgs = [];
+  let charBudget = 2000;
+  const recent = Array.isArray(conversationHistory) ? conversationHistory.slice(-6) : [];
+  for (const turn of recent) {
+    const role = turn?.role === 'assistant' || turn?.role === 'model' ? 'assistant' : 'user';
+    const text = String(turn?.text || turn?.content || '').trim().slice(0, 280);
+    if (!text || charBudget - text.length < 0) continue;
+    charBudget -= text.length;
+    msgs.push({ role, text });
+  }
+  msgs.push({ role: 'user', text: String(task || '').trim() });
+  return msgs;
 }
 
 export function buildProviderUserText(observation) {
@@ -233,11 +280,15 @@ export function buildProviderRequest(config, observation) {
   const meta = providerMeta(config?.providerId);
   const model = String(config?.model || meta.defaultModel).trim() || meta.defaultModel;
   const apiKey = String(config?.apiKey || '').trim();
-  const useVision = Boolean(observation?.screenshotBase64) && providerSupportsVision({ ...config, model });
+  const isConversation = Boolean(observation?.conversation);
+  const stream = Boolean(config?.stream);
+  const useVision = !isConversation && Boolean(observation?.screenshotBase64) && providerSupportsVision({ ...config, model });
   const w = observation?.screenWidth || 540;
   const h = observation?.screenHeight || 1200;
-  const system = providerSystemPrompt(w, h);
-  const userText = buildProviderUserText(observation);
+  const system = isConversation ? CONVERSATION_SYSTEM_PROMPT : providerSystemPrompt(w, h);
+  const taskText = String(observation?.task || '');
+  const complexChat = isConversation && COMPLEX_REASONING_HINTS.test(taskText);
+  const userText = isConversation ? taskText : buildProviderUserText(observation);
 
   if (meta.kind === 'offline' || meta.kind === 'chatgpt_skydive') {
     throw Error(`Provider "${meta.id}" does not use REST request building`);
@@ -246,32 +297,47 @@ export function buildProviderRequest(config, observation) {
   if (meta.kind === 'gemini') {
     const base = normalizedEndpoint(config?.baseUrl || meta.baseUrl);
     const modelSlug = model.startsWith('models/') ? model.slice(7) : model;
-    const url = `${base}/models/${encodeURIComponent(modelSlug)}:generateContent`;
-    const parts = [];
-    if (useVision) {
-      parts.push({ inlineData: { mimeType: 'image/jpeg', data: observation.screenshotBase64 } });
-    }
-    parts.push({ text: userText });
+    const url = stream
+      ? `${base}/models/${encodeURIComponent(modelSlug)}:streamGenerateContent?alt=sse`
+      : `${base}/models/${encodeURIComponent(modelSlug)}:generateContent`;
+
+    const contents = isConversation
+      ? buildConversationMessages(taskText, observation?.conversationHistory).map(m => ({
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: m.text }],
+        }))
+      : [{
+          role: 'user',
+          parts: [
+            ...(useVision ? [{ inlineData: { mimeType: 'image/jpeg', data: observation.screenshotBase64 } }] : []),
+            { text: userText },
+          ],
+        }];
+
     const generationConfig = {
-      temperature: 0.1,
-      maxOutputTokens: 2048,
-      responseMimeType: 'application/json',
+      temperature: isConversation ? 0.3 : 0.1,
+      maxOutputTokens: complexChat ? 4096 : 2048,
+      ...(isConversation ? {} : { responseMimeType: 'application/json' }),
     };
-    if (/gemini-2\.5/i.test(modelSlug)) {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 };
-    } else if (/gemini-[34]|flash-latest/i.test(modelSlug)) {
-      generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+    if (!complexChat) {
+      if (/gemini-2\.5/i.test(modelSlug)) {
+        generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      } else if (/gemini-[34]|flash-latest/i.test(modelSlug)) {
+        generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+      }
     }
     return {
       url,
       method: 'POST',
+      stream,
+      conversation: isConversation,
       headers: {
         'Content-Type': 'application/json',
         ...(apiKey ? { 'x-goog-api-key': apiKey } : {}),
       },
       body: {
         systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: 'user', parts }],
+        contents,
         generationConfig,
       },
     };
@@ -279,17 +345,23 @@ export function buildProviderRequest(config, observation) {
 
   if (meta.kind === 'anthropic') {
     const url = normalizedEndpoint(config?.baseUrl || meta.baseUrl);
-    const content = [];
-    if (useVision) {
-      content.push({
-        type: 'image',
-        source: { type: 'base64', media_type: 'image/jpeg', data: observation.screenshotBase64 },
-      });
-    }
-    content.push({ type: 'text', text: userText });
+    const messages = isConversation
+      ? buildConversationMessages(taskText, observation?.conversationHistory).map(m => ({
+          role: m.role,
+          content: m.text,
+        }))
+      : [{
+          role: 'user',
+          content: [
+            ...(useVision ? [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: observation.screenshotBase64 } }] : []),
+            { type: 'text', text: userText },
+          ],
+        }];
     return {
       url,
       method: 'POST',
+      stream,
+      conversation: isConversation,
       headers: {
         'Content-Type': 'application/json',
         'anthropic-version': '2023-06-01',
@@ -297,21 +369,33 @@ export function buildProviderRequest(config, observation) {
       },
       body: {
         model,
-        max_tokens: 2048,
+        max_tokens: complexChat ? 4096 : 2048,
+        ...(stream ? { stream: true } : {}),
         system,
-        messages: [{ role: 'user', content }],
+        messages,
       },
     };
   }
 
   // Unified OpenAI-compatible path: OpenAI API, OpenRouter, DeepSeek, Groq, Ollama, Custom.
   const url = normalizedEndpoint(config?.baseUrl || meta.baseUrl);
-  const userContent = useVision
+  const messages = isConversation
     ? [
-        { type: 'text', text: userText },
-        { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${observation.screenshotBase64}`, detail: 'low' } },
+        { role: 'system', content: system },
+        ...buildConversationMessages(taskText, observation?.conversationHistory).map(m => ({ role: m.role, content: m.text })),
       ]
-    : userText;
+    : [
+        { role: 'system', content: system },
+        {
+          role: 'user',
+          content: useVision
+            ? [
+                { type: 'text', text: userText },
+                { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${observation.screenshotBase64}`, detail: 'low' } },
+              ]
+            : userText,
+        },
+      ];
 
   const extraHeaders = meta.id === 'openrouter'
     ? { 'HTTP-Referer': 'https://github.com/xy-byt/joyride-2.0', 'X-Title': 'Joyride 2.0' }
@@ -319,21 +403,21 @@ export function buildProviderRequest(config, observation) {
 
   const body = {
     model,
-    messages: [
-      { role: 'system', content: system },
-      { role: 'user', content: userContent },
-    ],
-    max_tokens: 2048,
-    ...(model.includes('reasoner') ? {} : { temperature: 0.1 }),
+    messages,
+    max_tokens: complexChat ? 4096 : 2048,
+    ...(stream ? { stream: true } : {}),
+    ...(model.includes('reasoner') ? {} : { temperature: isConversation ? 0.3 : 0.1 }),
   };
 
-  if (['openai', 'deepseek', 'groq'].includes(meta.id) && !model.includes('reasoner')) {
+  if (!isConversation && ['openai', 'deepseek', 'groq'].includes(meta.id) && !model.includes('reasoner')) {
     body.response_format = { type: 'json_object' };
   }
 
   return {
     url,
     method: 'POST',
+    stream,
+    conversation: isConversation,
     headers: {
       'Content-Type': 'application/json',
       ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
@@ -365,9 +449,31 @@ export function buildGeminiLiveSetup(config, screenWidth = 540, screenHeight = 1
   };
 }
 
+export function extractStreamDelta(providerId, rawChunk) {
+  const data = typeof rawChunk === 'string' ? JSON.parse(rawChunk) : rawChunk;
+  if (!data || typeof data !== 'object') return '';
+  const meta = providerMeta(providerId);
+  if (meta.kind === 'gemini' || meta.kind === 'gemini_live') {
+    const parts = data.candidates?.[0]?.content?.parts || [];
+    return parts.filter(p => !p?.thought).map(p => p?.text).filter(Boolean).join('');
+  }
+  if (meta.kind === 'anthropic') {
+    if (data.type === 'content_block_delta' && data.delta?.type === 'text_delta') {
+      return String(data.delta.text || '');
+    }
+    return '';
+  }
+  const delta = data.choices?.[0]?.delta;
+  if (typeof delta?.content === 'string') return delta.content;
+  const msg = data.choices?.[0]?.message;
+  if (typeof msg?.content === 'string') return msg.content;
+  return '';
+}
+
 function extractTextFromRaw(providerId, rawPayload) {
   const data = typeof rawPayload === 'string' ? JSON.parse(rawPayload) : rawPayload;
   if (!data || typeof data !== 'object') throw Error('Empty model response');
+  if (typeof data.streamedText === 'string' && data.streamedText.trim()) return data.streamedText;
   if (data.error) {
     const msg = typeof data.error === 'string' ? data.error : data.error.message || JSON.stringify(data.error);
     throw Error(`Provider error: ${msg}`);
@@ -427,16 +533,186 @@ export function extractJsonObject(rawText) {
   }
 }
 
-export function parseProviderResponse(providerId, rawPayload) {
+export function summarizePayloadStructure(payload) {
+  if (payload === null) return 'null';
+  if (Array.isArray(payload)) return `array(len=${payload.length})`;
+  if (typeof payload !== 'object') return typeof payload;
+  const fields = Object.keys(payload).slice(0, 10).map(k => {
+    const v = payload[k];
+    if (k === 'type') return `type:${v === undefined ? 'undefined' : JSON.stringify(String(v).slice(0, 32))}`;
+    if (Array.isArray(v)) return `${k}:array(${v.length})`;
+    if (v === null) return `${k}:null`;
+    return `${k}:${typeof v}`;
+  });
+  return `{${fields.join(',')}}`;
+}
+
+function isFiniteNum(v) {
+  return typeof v === 'number' ? Number.isFinite(v) : (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)));
+}
+
+export function validateActionSchema(action, index = 0, elements = []) {
+  if (!action || typeof action !== 'object' || Array.isArray(action)) {
+    return {
+      valid: false,
+      errorCode: 'MALFORMED_ACTION',
+      errorMessage: `Action #${index} must be a JSON object`,
+      payloadSummary: summarizePayloadStructure(action),
+    };
+  }
+  const type = typeof action.type === 'string' ? action.type.trim().toLowerCase() : '';
+  if (!type) {
+    return {
+      valid: false,
+      errorCode: 'MISSING_ACTION_TYPE',
+      errorMessage: `Missing action type at actions[${index}]`,
+      payloadSummary: summarizePayloadStructure(action),
+    };
+  }
+  if (!SAFETY_REGISTERED_ACTION_TYPES.has(type)) {
+    return {
+      valid: false,
+      errorCode: 'UNKNOWN_ACTION_TYPE',
+      errorMessage: `Unknown action type "${type}" at actions[${index}]`,
+      payloadSummary: summarizePayloadStructure(action),
+    };
+  }
+
+  switch (type) {
+    case 'tap':
+    case 'click':
+    case 'double_tap':
+    case 'long_press':
+    case 'right_click':
+      if (!isFiniteNum(action.x) || !isFiniteNum(action.y)) {
+        return { valid: false, errorCode: 'INVALID_ACTION_PARAMS', errorMessage: `Action "${type}" requires numeric x and y`, payloadSummary: summarizePayloadStructure(action) };
+      }
+      break;
+    case 'tap_element':
+      if (!isFiniteNum(action.element)) {
+        return { valid: false, errorCode: 'INVALID_ACTION_PARAMS', errorMessage: 'Action "tap_element" requires integer "element"', payloadSummary: summarizePayloadStructure(action) };
+      }
+      if (Array.isArray(elements) && elements.length && !elements.some(e => e.id === Number(action.element))) {
+        return { valid: false, errorCode: 'INVALID_ACTION_TARGET', errorMessage: `Element #${action.element} does not exist on screen`, payloadSummary: summarizePayloadStructure(action) };
+      }
+      break;
+    case 'type':
+      if (typeof action.text !== 'string' || !action.text.length) {
+        return { valid: false, errorCode: 'INVALID_ACTION_PARAMS', errorMessage: 'Action "type" requires non-empty "text"', payloadSummary: summarizePayloadStructure(action) };
+      }
+      break;
+    case 'type_element':
+      if (!isFiniteNum(action.element) || typeof action.text !== 'string' || !action.text.length) {
+        return { valid: false, errorCode: 'INVALID_ACTION_PARAMS', errorMessage: 'Action "type_element" requires integer "element" and non-empty "text"', payloadSummary: summarizePayloadStructure(action) };
+      }
+      if (Array.isArray(elements) && elements.length && !elements.some(e => e.id === Number(action.element))) {
+        return { valid: false, errorCode: 'INVALID_ACTION_TARGET', errorMessage: `Element #${action.element} does not exist on screen`, payloadSummary: summarizePayloadStructure(action) };
+      }
+      break;
+    case 'swipe':
+    case 'drag': {
+      const fx = action.from_x ?? action.x1;
+      const fy = action.from_y ?? action.y1;
+      const tx = action.to_x ?? action.x2;
+      const ty = action.to_y ?? action.y2;
+      if (!isFiniteNum(fx) || !isFiniteNum(fy) || !isFiniteNum(tx) || !isFiniteNum(ty)) {
+        return { valid: false, errorCode: 'INVALID_ACTION_PARAMS', errorMessage: `Action "${type}" requires from_x, from_y, to_x, to_y`, payloadSummary: summarizePayloadStructure(action) };
+      }
+      break;
+    }
+    case 'scroll':
+      if ((action.dx != null && !isFiniteNum(action.dx)) || (action.dy != null && !isFiniteNum(action.dy))) {
+        return { valid: false, errorCode: 'INVALID_ACTION_PARAMS', errorMessage: 'Action "scroll" dx/dy must be numeric', payloadSummary: summarizePayloadStructure(action) };
+      }
+      break;
+    case 'key':
+      if (typeof action.key !== 'string' || !action.key.trim()) {
+        return { valid: false, errorCode: 'INVALID_ACTION_PARAMS', errorMessage: 'Action "key" requires key name string', payloadSummary: summarizePayloadStructure(action) };
+      }
+      break;
+    case 'open_app':
+      if (typeof action.app !== 'string' || !action.app.trim()) {
+        return { valid: false, errorCode: 'INVALID_ACTION_PARAMS', errorMessage: 'Action "open_app" requires non-empty "app"', payloadSummary: summarizePayloadStructure(action) };
+      }
+      break;
+    case 'ink':
+      if ((!Array.isArray(action.xy) || action.xy.length < 2) && (!Array.isArray(action.points) || !action.points.length)) {
+        return { valid: false, errorCode: 'INVALID_ACTION_PARAMS', errorMessage: 'Action "ink" requires "xy" coordinates or "points"', payloadSummary: summarizePayloadStructure(action) };
+      }
+      break;
+    case 'ink_text':
+      if (typeof action.text !== 'string' || !action.text.trim()) {
+        return { valid: false, errorCode: 'INVALID_ACTION_PARAMS', errorMessage: 'Action "ink_text" requires non-empty "text"', payloadSummary: summarizePayloadStructure(action) };
+      }
+      break;
+    case 'wait':
+      if (action.ms != null && !isFiniteNum(action.ms)) {
+        return { valid: false, errorCode: 'INVALID_ACTION_PARAMS', errorMessage: 'Action "wait" ms must be numeric', payloadSummary: summarizePayloadStructure(action) };
+      }
+      break;
+    case 'clear_ink':
+    case 'done':
+    case 'say':
+      break;
+  }
+  return { valid: true, normalized: { ...action, type } };
+}
+
+export function validatePlanActions(plan, observation = {}) {
+  if (!plan || typeof plan !== 'object') {
+    return {
+      valid: false,
+      errorCode: 'MALFORMED_PLAN',
+      errorMessage: 'Response JSON root must be an object',
+      payloadSummary: summarizePayloadStructure(plan),
+      actions: [],
+    };
+  }
+  if (plan.actions != null && !Array.isArray(plan.actions)) {
+    return {
+      valid: false,
+      errorCode: 'INVALID_ACTIONS_FIELD',
+      errorMessage: '"actions" must be an array',
+      payloadSummary: summarizePayloadStructure(plan),
+      actions: [],
+    };
+  }
+  const elements = observation?.elements || [];
+  const rawList = Array.isArray(plan.actions) ? plan.actions.slice(0, 12) : [];
+  const normalized = [];
+  for (let i = 0; i < rawList.length; i++) {
+    const check = validateActionSchema(rawList[i], i, elements);
+    if (!check.valid) {
+      return { ...check, actions: [] };
+    }
+    normalized.push(check.normalized);
+  }
+  return { valid: true, actions: normalized };
+}
+
+export function parseProviderResponse(providerId, rawPayload, options = {}) {
   const text = extractTextFromRaw(providerId, rawPayload);
+  if (options?.conversation) {
+    const clean = String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    return {
+      thought: '',
+      label: clean.slice(0, 80),
+      say: clean.slice(0, 1200),
+      done: true,
+      actions: [],
+      valid: true,
+    };
+  }
   const obj = extractJsonObject(text);
-  const actions = Array.isArray(obj.actions) ? obj.actions.slice(0, 12) : [];
+  const actions = Array.isArray(obj.actions) ? obj.actions.slice(0, 12) : obj.actions;
   return {
     thought: typeof obj.thought === 'string' ? obj.thought.slice(0, 300) : '',
     label: typeof obj.label === 'string' ? obj.label.trim().slice(0, 120) : '',
     say: typeof obj.say === 'string' ? obj.say.trim().slice(0, 500) : '',
     done: Boolean(obj.done),
+    continue: Boolean(obj.continue),
     actions,
+    rawPlanKeys: summarizePayloadStructure(obj),
   };
 }
 

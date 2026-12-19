@@ -395,13 +395,8 @@ internal class ProviderConfig(context: Context) {
     fun model(providerId: String = activeSpec().id): String {
         val s = spec(providerId)
         val raw = store.getString("model_${s.id}", s.defaultModel)
-        var resolved = resolveModel(s.id, raw)
-        if (s.id == "gemini" && !store.getBoolean("migrated_fast_lite_v1", false)) {
-            if (resolved == "gemini-3.8-flash") {
-                resolved = s.defaultModel
-            }
-            store.edit().putBoolean("migrated_fast_lite_v1", true).putString("model_${s.id}", resolved).apply()
-        } else if (raw != null && raw.isNotBlank() && resolved != raw.trim() && resolved == s.defaultModel) {
+        val resolved = resolveModel(s.id, raw)
+        if (raw != null && raw.isNotBlank() && resolved != raw.trim() && resolved == s.defaultModel) {
             store.edit().putString("model_${s.id}", resolved).apply()
         }
         return resolved

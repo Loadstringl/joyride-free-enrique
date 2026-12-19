@@ -27,6 +27,28 @@ export const SAFETY_SENSITIVE_FIELDS = Object.freeze(
   /\b(password|passcode|pin|otp|verification code|cvv|cvc|card number|secret|private key|seed phrase|recovery phrase|api key)\b/i
 );
 
+export const SAFETY_REGISTERED_ACTION_TYPES = Object.freeze(new Set([
+  'tap',
+  'click',
+  'double_tap',
+  'long_press',
+  'right_click',
+  'tap_element',
+  'type',
+  'type_element',
+  'swipe',
+  'drag',
+  'scroll',
+  'key',
+  'open_app',
+  'ink',
+  'ink_text',
+  'clear_ink',
+  'wait',
+  'done',
+  'say',
+]));
+
 function safetyNormalizeText(text) {
   return String(text ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim();
 }
@@ -54,8 +76,11 @@ export function safetyAssessAction(action, context = {}) {
     return { verdict: 'deny', reason: 'Malformed action object' };
   }
 
-  const type = String(action.type || '').toLowerCase();
+  const type = String(action.type || '').trim().toLowerCase();
   if (!type) return { verdict: 'deny', reason: 'Missing action type' };
+  if (!SAFETY_REGISTERED_ACTION_TYPES.has(type)) {
+    return { verdict: 'deny', reason: `Unknown action type: ${type}` };
+  }
 
   if (SAFETY_BLOCKED_PACKAGES.has(foregroundPackage)) {
     // Allow non-mutating visual explanations, block autonomous taps inside installer/permissions.
