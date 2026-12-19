@@ -278,15 +278,16 @@ internal class ProviderConfig(context: Context) {
                             continue
                         }
                         var score = 0
-                        if (lower.contains("flash")) score += 40
-                        if (lower.contains("lite")) score += 10
-                        if (lower.contains("gemini-4")) score += 60
-                        else if (lower.contains("gemini-3.8")) score += 55
-                        else if (lower.contains("gemini-3.6") || lower.contains("gemini-3.5")) score += 48
-                        else if (lower.contains("gemini-3")) score += 44
-                        else if (lower.contains("gemini-flash-latest")) score += 50
+                        if (lower.contains("flash")) score += 100
+                        if (lower.contains("gemini-4")) score += 80
+                        else if (lower.contains("gemini-3.8")) score += 70
+                        else if (lower.contains("gemini-flash-latest")) score += 65
+                        else if (lower.contains("gemini-3.6")) score += 60
+                        else if (lower.contains("gemini-3.5")) score += 50
+                        else if (lower.contains("gemini-3")) score += 45
                         else if (lower.contains("gemini-2.5-flash-lite")) score += 25
-                        if (lower.contains("pro") && !lower.contains("flash")) score += 15
+                        if (lower.contains("lite")) score -= 5
+                        if (lower.contains("pro") && !lower.contains("flash")) score += 20
                         if (lower.contains("exp") || lower.contains("preview")) score -= 4
                         val idOut = if (providerId == "gemini_live") fullName else fullName.removePrefix("models/")
                         scored += score to idOut
