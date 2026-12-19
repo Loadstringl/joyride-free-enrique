@@ -4,8 +4,11 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import org.json.JSONArray
 import org.json.JSONObject
+import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URL
 import java.security.Key
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -35,50 +38,61 @@ internal class ProviderConfig(context: Context) {
                 id = "gemini",
                 title = "Google Gemini (Free API Tier)",
                 shortName = "Gemini",
-                defaultModel = "gemini-2.5-flash",
+                defaultModel = "gemini-3.8-flash",
                 baseUrl = "https://generativelanguage.googleapis.com/v1beta",
                 requiresKey = true,
                 supportsVision = true,
-                presets = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-3.1-flash-lite-preview"),
+                presets = listOf(
+                    "gemini-3.8-flash",
+                    "gemini-flash-latest",
+                    "gemini-3.6-flash",
+                    "gemini-3.5-flash-lite",
+                    "gemini-2.5-flash-lite",
+                ),
                 keyHint = "Free AI Studio key from aistudio.google.com",
             ),
             Spec(
                 id = "gemini_live",
                 title = "Google Gemini Live (Realtime WebSocket)",
                 shortName = "Gemini Live",
-                defaultModel = "models/gemini-2.5-flash-native-audio-preview-12-2025",
+                defaultModel = "models/gemini-3.8-live",
                 baseUrl = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
                 requiresKey = true,
                 supportsVision = true,
-                presets = listOf("models/gemini-2.5-flash-native-audio-preview-12-2025", "models/gemini-2.0-flash-live-001"),
+                presets = listOf(
+                    "models/gemini-3.8-live",
+                    "models/gemini-live-2.5-flash-native-audio",
+                    "models/gemini-2.5-flash-native-audio-preview-12-2025",
+                    "models/gemini-2.0-flash-live-001",
+                ),
                 keyHint = "Live bidirectional session with your Google AI Studio key",
             ),
             Spec(
                 id = "openrouter",
                 title = "OpenRouter (Free & Paid Models)",
                 shortName = "OpenRouter",
-                defaultModel = "google/gemini-2.0-flash-exp:free",
+                defaultModel = "openrouter/free",
                 baseUrl = "https://openrouter.ai/api/v1/chat/completions",
                 requiresKey = true,
                 supportsVision = true,
                 presets = listOf(
-                    "google/gemini-2.0-flash-exp:free",
-                    "qwen/qwen2.5-vl-72b-instruct:free",
-                    "meta-llama/llama-3.2-11b-vision-instruct:free",
-                    "deepseek/deepseek-chat-v3-0324:free",
-                    "anthropic/claude-haiku-4.5",
+                    "openrouter/free",
+                    "nvidia/nemotron-3.5-super-vl:free",
+                    "google/gemma-4-26b-a4b-it:free",
+                    "google/gemma-4-31b-it:free",
+                    "anthropic/claude-sonnet-5-5",
                 ),
-                keyHint = "Many free `:free` models via openrouter.ai",
+                keyHint = "Use `openrouter/free` auto-router or `:free` models via openrouter.ai",
             ),
             Spec(
                 id = "claude",
                 title = "Anthropic Claude API",
                 shortName = "Claude",
-                defaultModel = "claude-haiku-4-5-20251001",
+                defaultModel = "claude-haiku-5-5",
                 baseUrl = "https://api.anthropic.com/v1/messages",
                 requiresKey = true,
                 supportsVision = true,
-                presets = listOf("claude-haiku-4-5-20251001", "claude-sonnet-4-5-20250929"),
+                presets = listOf("claude-haiku-5-5", "claude-sonnet-5-5", "claude-haiku-4-5-20251001"),
                 keyHint = "Anthropic API key (console.anthropic.com)",
             ),
             Spec(
@@ -111,7 +125,11 @@ internal class ProviderConfig(context: Context) {
                 baseUrl = "https://api.groq.com/openai/v1/chat/completions",
                 requiresKey = true,
                 supportsVision = true,
-                presets = listOf("meta-llama/llama-4-scout-17b-16e-instruct", "llama-3.3-70b-versatile"),
+                presets = listOf(
+                    "meta-llama/llama-4-scout-17b-16e-instruct",
+                    "meta-llama/llama-4-maverick-17b-128e-instruct",
+                    "llama-3.3-70b-versatile",
+                ),
                 keyHint = "Fast inference free tier key (console.groq.com)",
             ),
             Spec(
@@ -149,7 +167,183 @@ internal class ProviderConfig(context: Context) {
             ),
         )
 
+        private val RETIRED_MODELS = mapOf(
+            "gemini" to setOf(
+                "gemini-2.5-flash",
+                "gemini-2.0-flash",
+                "gemini-2.0-flash-exp",
+                "gemini-1.5-flash",
+                "gemini-1.5-pro",
+            ),
+            "openrouter" to setOf(
+                "google/gemini-2.0-flash-exp:free",
+                "qwen/qwen2.5-vl-72b-instruct:free",
+                "meta-llama/llama-3.2-11b-vision-instruct:free",
+                "deepseek/deepseek-chat-v3-0324:free",
+            ),
+        )
+
         fun spec(id: String?): Spec = CATALOG.firstOrNull { it.id == id } ?: CATALOG.first()
+
+        fun resolveModel(providerId: String, saved: String?): String {
+            val s = spec(providerId)
+            val cleaned = saved?.trim().orEmpty()
+            if (cleaned.isEmpty()) return s.defaultModel
+            val normalized = if (s.id == "gemini") cleaned.removePrefix("models/") else cleaned
+            if (RETIRED_MODELS[s.id]?.contains(normalized.lowercase()) == true) return s.defaultModel
+            return normalized
+        }
+
+        fun fetchLiveModels(providerId: String, baseUrl: String, apiKey: String): List<String> {
+            val s = spec(providerId)
+            val key = apiKey.trim()
+            val trimmedUrl = baseUrl.trim().ifEmpty { s.baseUrl }.trimEnd('/')
+            val endpoint: String
+            val headers = mutableMapOf<String, String>()
+            when (s.id) {
+                "gemini", "gemini_live" -> {
+                    if (key.isEmpty()) return s.presets
+                    val restBase = if (trimmedUrl.startsWith("wss://") || trimmedUrl.startsWith("ws://") || !trimmedUrl.contains("/v1")) {
+                        "https://generativelanguage.googleapis.com/v1beta"
+                    } else {
+                        trimmedUrl.substringBefore("/models")
+                    }
+                    endpoint = "$restBase/models?pageSize=100"
+                    headers["x-goog-api-key"] = key
+                }
+                "openrouter" -> {
+                    endpoint = "https://openrouter.ai/api/v1/models"
+                    if (key.isNotEmpty()) headers["Authorization"] = "Bearer $key"
+                }
+                "claude" -> {
+                    if (key.isEmpty()) return s.presets
+                    endpoint = trimmedUrl.removeSuffix("/messages") + "/models"
+                    headers["x-api-key"] = key
+                    headers["anthropic-version"] = "2023-06-01"
+                }
+                "openai", "groq", "deepseek" -> {
+                    if (key.isEmpty()) return s.presets
+                    endpoint = when {
+                        trimmedUrl.endsWith("/chat/completions") -> trimmedUrl.removeSuffix("/chat/completions") + "/models"
+                        trimmedUrl.endsWith("/v1") -> "$trimmedUrl/models"
+                        else -> trimmedUrl.substringBefore("/chat") + "/models"
+                    }
+                    headers["Authorization"] = "Bearer $key"
+                }
+                "ollama" -> {
+                    endpoint = trimmedUrl.removeSuffix("/v1/chat/completions").removeSuffix("/v1") + "/api/tags"
+                    if (key.isNotEmpty()) headers["Authorization"] = "Bearer $key"
+                }
+                else -> return s.presets
+            }
+            if (validateBaseUrl(endpoint) != null) return s.presets
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8_000
+                readTimeout = 10_000
+                useCaches = false
+                for ((k, v) in headers) setRequestProperty(k, v)
+            }
+            val raw = try {
+                if (conn.responseCode !in 200..299) return s.presets
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } finally {
+                conn.disconnect()
+            }
+            val parsed = parseDiscoveredModels(s.id, raw)
+            return if (parsed.isNotEmpty()) parsed else s.presets
+        }
+
+        internal fun parseDiscoveredModels(providerId: String, rawJson: String): List<String> {
+            val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
+            return when (providerId) {
+                "gemini", "gemini_live" -> {
+                    val wantMethod = if (providerId == "gemini_live") "bidiGenerateContent" else "generateContent"
+                    val arr = root.optJSONArray("models") ?: JSONArray()
+                    val scored = mutableListOf<Pair<Int, String>>()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val fullName = obj.optString("name").trim()
+                        if (fullName.isEmpty()) continue
+                        val methods = obj.optJSONArray("supportedGenerationMethods")
+                        val supported = buildSet {
+                            if (methods != null) {
+                                for (j in 0 until methods.length()) add(methods.optString(j))
+                            }
+                        }
+                        if (!supported.contains(wantMethod)) continue
+                        val lower = fullName.lowercase()
+                        if (RETIRED_MODELS["gemini"]?.contains(lower.removePrefix("models/")) == true) continue
+                        if (providerId == "gemini" && listOf("embedding", "tts", "imagen", "veo", "aqa", "robotics", "native-audio", "live", "-image").any { lower.contains(it) }) {
+                            continue
+                        }
+                        var score = 0
+                        if (lower.contains("flash")) score += 40
+                        if (lower.contains("lite")) score += 10
+                        if (lower.contains("gemini-4")) score += 60
+                        else if (lower.contains("gemini-3.8")) score += 55
+                        else if (lower.contains("gemini-3.6") || lower.contains("gemini-3.5")) score += 48
+                        else if (lower.contains("gemini-3")) score += 44
+                        else if (lower.contains("gemini-flash-latest")) score += 50
+                        else if (lower.contains("gemini-2.5-flash-lite")) score += 25
+                        if (lower.contains("pro") && !lower.contains("flash")) score += 15
+                        if (lower.contains("exp") || lower.contains("preview")) score -= 4
+                        val idOut = if (providerId == "gemini_live") fullName else fullName.removePrefix("models/")
+                        scored += score to idOut
+                    }
+                    scored.sortedWith(compareByDescending<Pair<Int, String>> { it.first }.thenBy { it.second })
+                        .map { it.second }
+                        .distinct()
+                        .take(15)
+                }
+                "openrouter" -> {
+                    val arr = root.optJSONArray("data") ?: JSONArray()
+                    val visionFree = mutableListOf<String>()
+                    val textFree = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id").trim()
+                        if (id != "openrouter/free" && !id.endsWith(":free")) continue
+                        if (id == "openrouter/free") continue
+                        val inputs = obj.optJSONObject("architecture")?.optJSONArray("input_modalities")
+                        var hasImage = false
+                        if (inputs != null) {
+                            for (j in 0 until inputs.length()) {
+                                if (inputs.optString(j) == "image") hasImage = true
+                            }
+                        }
+                        if (hasImage) visionFree += id else textFree += id
+                    }
+                    (listOf("openrouter/free") + visionFree + textFree).distinct().take(15)
+                }
+                "ollama" -> {
+                    val arr = root.optJSONArray("models") ?: JSONArray()
+                    val models = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val name = arr.optJSONObject(i)?.optString("name")?.trim().orEmpty()
+                        if (name.isNotEmpty()) models += name
+                    }
+                    models.sortedByDescending {
+                        val l = it.lowercase()
+                        if (l.contains("vl") || l.contains("vision") || l.contains("llava")) 1 else 0
+                    }.distinct().take(15)
+                }
+                else -> {
+                    val arr = root.optJSONArray("data") ?: JSONArray()
+                    val ids = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optJSONObject(i)?.optString("id")?.trim().orEmpty()
+                        if (id.isEmpty()) continue
+                        val l = id.lowercase()
+                        if (listOf("whisper", "tts", "embedding", "dall-e", "moderation", "realtime", "guard", "transcribe", "audio").any { l.contains(it) }) {
+                            continue
+                        }
+                        ids += id
+                    }
+                    ids.distinct().take(15)
+                }
+            }
+        }
 
         fun validateBaseUrl(raw: String): String? {
             val trimmed = raw.trim()
@@ -196,7 +390,12 @@ internal class ProviderConfig(context: Context) {
 
     fun model(providerId: String = activeSpec().id): String {
         val s = spec(providerId)
-        return store.getString("model_${s.id}", s.defaultModel).orEmpty().ifBlank { s.defaultModel }
+        val raw = store.getString("model_${s.id}", s.defaultModel)
+        val resolved = resolveModel(s.id, raw)
+        if (raw != null && raw.isNotBlank() && resolved != raw.trim() && resolved == s.defaultModel) {
+            store.edit().putString("model_${s.id}", resolved).apply()
+        }
+        return resolved
     }
 
     fun setModel(providerId: String, value: String) {

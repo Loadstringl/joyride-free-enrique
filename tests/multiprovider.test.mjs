@@ -31,13 +31,17 @@ test('all major free/BYOK providers are registered cleanly', () => {
   }
   assert.equal(PROVIDER_CATALOG.ollama.requiresKey, false);
   assert.equal(PROVIDER_CATALOG.offline_demo.requiresKey, false);
-  assert.equal(PROVIDER_CATALOG.gemini.defaultModel, 'gemini-2.5-flash');
+  assert.equal(PROVIDER_CATALOG.gemini.defaultModel, 'gemini-3.8-flash');
+  assert.equal(PROVIDER_CATALOG.openrouter.defaultModel, 'openrouter/free');
 });
 
 test('Gemini Free API request encodes inlineData image and x-goog-api-key header', () => {
   const out = kernelPrepareStep({ providerId: 'gemini', apiKey: 'AIza-test' }, obs);
   assert.equal(out.mode, 'http');
-  assert.ok(out.request.url.includes('gemini-2.5-flash:generateContent'));
+  assert.ok(out.request.url.includes('gemini-3.8-flash:generateContent'));
+  const prefixed = kernelPrepareStep({ providerId: 'gemini', apiKey: 'AIza-test', model: 'models/gemini-flash-latest' }, obs);
+  assert.ok(prefixed.request.url.includes('gemini-flash-latest:generateContent'));
+  assert.ok(!prefixed.request.url.includes('models/models'));
   assert.equal(out.request.headers['x-goog-api-key'], 'AIza-test');
   const parts = out.request.body.contents[0].parts;
   assert.equal(parts[0].inlineData.mimeType, 'image/jpeg');
@@ -64,7 +68,11 @@ test('DeepSeek automatically switches to AX-tree text mode with zero image_url b
 });
 
 test('OpenRouter free reasoning models automatically strip images while vision free models keep images', () => {
-  const vl = kernelPrepareStep({ providerId: 'openrouter', apiKey: 'sk-or', model: 'qwen/qwen2.5-vl-72b-instruct:free' }, obs);
+  const router = kernelPrepareStep({ providerId: 'openrouter', apiKey: 'sk-or', model: 'openrouter/free' }, obs);
+  assert.equal(router.visionEnabled, true);
+  assert.ok(Array.isArray(router.request.body.messages[1].content));
+
+  const vl = kernelPrepareStep({ providerId: 'openrouter', apiKey: 'sk-or', model: 'nvidia/nemotron-3.5-super-vl:free' }, obs);
   assert.equal(vl.visionEnabled, true);
   assert.ok(Array.isArray(vl.request.body.messages[1].content));
 

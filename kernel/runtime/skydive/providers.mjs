@@ -10,13 +10,14 @@ export const PROVIDER_CATALOG = Object.freeze({
     kind: 'gemini',
     requiresKey: true,
     supportsVision: true,
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-3.8-flash',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     presets: [
-      'gemini-2.5-flash',
+      'gemini-3.8-flash',
+      'gemini-flash-latest',
+      'gemini-3.6-flash',
+      'gemini-3.5-flash-lite',
       'gemini-2.5-flash-lite',
-      'gemini-2.0-flash',
-      'gemini-3.1-flash-lite-preview',
     ],
     keyHint: 'Free AI Studio key from aistudio.google.com',
   },
@@ -27,9 +28,11 @@ export const PROVIDER_CATALOG = Object.freeze({
     kind: 'gemini_live',
     requiresKey: true,
     supportsVision: true,
-    defaultModel: 'models/gemini-2.5-flash-native-audio-preview-12-2025',
+    defaultModel: 'models/gemini-3.8-live',
     baseUrl: 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
     presets: [
+      'models/gemini-3.8-live',
+      'models/gemini-live-2.5-flash-native-audio',
       'models/gemini-2.5-flash-native-audio-preview-12-2025',
       'models/gemini-2.0-flash-live-001',
     ],
@@ -42,16 +45,16 @@ export const PROVIDER_CATALOG = Object.freeze({
     kind: 'openai_compat',
     requiresKey: true,
     supportsVision: true,
-    defaultModel: 'google/gemini-2.0-flash-exp:free',
+    defaultModel: 'openrouter/free',
     baseUrl: 'https://openrouter.ai/api/v1/chat/completions',
     presets: [
-      'google/gemini-2.0-flash-exp:free',
-      'qwen/qwen2.5-vl-72b-instruct:free',
-      'meta-llama/llama-3.2-11b-vision-instruct:free',
-      'deepseek/deepseek-chat-v3-0324:free',
-      'anthropic/claude-haiku-4.5',
+      'openrouter/free',
+      'nvidia/nemotron-3.5-super-vl:free',
+      'google/gemma-4-26b-a4b-it:free',
+      'google/gemma-4-31b-it:free',
+      'anthropic/claude-sonnet-5-5',
     ],
-    keyHint: 'Free `:free` models available with openrouter.ai key',
+    keyHint: 'Use `openrouter/free` auto-router or `:free` models via openrouter.ai',
   },
   claude: {
     id: 'claude',
@@ -60,11 +63,12 @@ export const PROVIDER_CATALOG = Object.freeze({
     kind: 'anthropic',
     requiresKey: true,
     supportsVision: true,
-    defaultModel: 'claude-haiku-4-5-20251001',
+    defaultModel: 'claude-haiku-5-5',
     baseUrl: 'https://api.anthropic.com/v1/messages',
     presets: [
+      'claude-haiku-5-5',
+      'claude-sonnet-5-5',
       'claude-haiku-4-5-20251001',
-      'claude-sonnet-4-5-20250929',
     ],
     keyHint: 'Anthropic Console key (console.anthropic.com)',
   },
@@ -111,6 +115,7 @@ export const PROVIDER_CATALOG = Object.freeze({
     baseUrl: 'https://api.groq.com/openai/v1/chat/completions',
     presets: [
       'meta-llama/llama-4-scout-17b-16e-instruct',
+      'meta-llama/llama-4-maverick-17b-128e-instruct',
       'llama-3.3-70b-versatile',
     ],
     keyHint: 'Fast inference free tier key from console.groq.com',
@@ -252,7 +257,8 @@ export function buildProviderRequest(config, observation) {
 
   if (meta.kind === 'gemini') {
     const base = normalizedEndpoint(config?.baseUrl || meta.baseUrl);
-    const url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
+    const modelSlug = model.startsWith('models/') ? model.slice(7) : model;
+    const url = `${base}/models/${encodeURIComponent(modelSlug)}:generateContent`;
     const parts = [];
     if (useVision) {
       parts.push({ inlineData: { mimeType: 'image/jpeg', data: observation.screenshotBase64 } });

@@ -44,6 +44,10 @@ internal class MultiProviderSession(
     private val scope = CoroutineScope(SupervisorJob() + kernelDispatcher)
     private val confirmOverlay = SkydiveConfirmOverlay(ax)
     private val history = mutableListOf<String>()
+    private val activeConfig = JSONObject(configJson.toString())
+    private val failedModels = mutableSetOf<String>()
+
+    private class HttpStatusException(val status: Int, val body: String, message: String) : IOException(message)
 
     private var js: QuickJs? = null
     private var lastCallJson: String? = null
@@ -197,34 +201,33 @@ internal class MultiProviderSession(
         history.clear()
         var lastError = ""
         try {
-            val maxSteps = if (configJson.optString("providerId") == "offline_demo") 1 else 12
+            val maxSteps = if (activeConfig.optString("providerId") == "offline_demo") 1 else 12
             for (step in 1..maxSteps) {
                 if (closed || !currentCoroutineContext().isActive) break
                 val obs = captureObservation(task, step, lastError)
                 lastError = ""
                 val prepared = callKernel(
                     "prepareStep",
-                    JSONObject().put("config", configJson).put("observation", obs),
+                    JSONObject().put("config", activeConfig).put("observation", obs),
                 )
                 val responseObj = when (prepared.getString("mode")) {
                     "steps" -> prepared.getJSONObject("result")
                     "http" -> {
-                        val req = prepared.getJSONObject("request")
-                        val rawBody = postHttp(req)
+                        val rawBody = postHttpWithModelFallback(prepared.getJSONObject("request"), obs)
                         callKernel(
                             "processResponse",
                             JSONObject()
-                                .put("config", configJson)
+                                .put("config", activeConfig)
                                 .put("rawPayload", rawBody)
                                 .put("observation", obs),
                         )
                     }
                     "gemini_live" -> {
-                        val rawLive = queryGeminiLive(prepared.getJSONObject("live"), obs)
+                        val rawLive = queryGeminiLiveWithFallback(prepared.getJSONObject("live"), obs)
                         callKernel(
                             "processResponse",
                             JSONObject()
-                                .put("config", configJson)
+                                .put("config", activeConfig)
                                 .put("rawPayload", rawLive)
                                 .put("observation", obs),
                         )
@@ -346,6 +349,95 @@ internal class MultiProviderSession(
             )
         }
 
+    private fun isModelDeprecatedOrMissing(status: Int, body: String): Boolean {
+        if (status == 404 || status == 410) return true
+        if (status != 400) return false
+        val l = body.lowercase()
+        return listOf("no longer available", "not found", "not supported", "deprecated", "does not exist", "unknown model")
+            .any { l.contains(it) }
+    }
+
+    private suspend fun discoverCandidateModels(providerId: String): List<String> = withContext(Dispatchers.IO) {
+        val base = activeConfig.optString("baseUrl")
+        val key = activeConfig.optString("apiKey")
+        val live = runCatching { ProviderConfig.fetchLiveModels(providerId, base, key) }.getOrDefault(emptyList())
+        val fallback = ProviderConfig.spec(providerId).presets
+        (live + fallback).filter { m ->
+            m !in failedModels && m.removePrefix("models/") !in failedModels
+        }.distinct().take(5)
+    }
+
+    private suspend fun postHttpWithModelFallback(initialReq: JSONObject, obs: JSONObject): String {
+        return try {
+            postHttp(initialReq)
+        } catch (firstErr: HttpStatusException) {
+            if (!isModelDeprecatedOrMissing(firstErr.status, firstErr.body)) throw firstErr
+            val pid = activeConfig.optString("providerId")
+            val cur = activeConfig.optString("model")
+            failedModels += cur
+            failedModels += cur.removePrefix("models/")
+
+            var lastErr: HttpStatusException = firstErr
+            for (candidate in discoverCandidateModels(pid)) {
+                if (closed) break
+                activeConfig.put("model", candidate)
+                val retryPrepared = callKernel(
+                    "prepareStep",
+                    JSONObject().put("config", activeConfig).put("observation", obs),
+                )
+                if (retryPrepared.optString("mode") != "http") continue
+                try {
+                    val body = postHttp(retryPrepared.getJSONObject("request"))
+                    ProviderConfig(owner).setModel(pid, candidate)
+                    owner.showBanner("Switched to ${candidate.substringAfterLast('/')}")
+                    return body
+                } catch (err: HttpStatusException) {
+                    if (!isModelDeprecatedOrMissing(err.status, err.body)) throw err
+                    failedModels += candidate
+                    failedModels += candidate.removePrefix("models/")
+                    lastErr = err
+                }
+            }
+            activeConfig.put("model", cur)
+            throw lastErr
+        }
+    }
+
+    private suspend fun queryGeminiLiveWithFallback(initialLive: JSONObject, obs: JSONObject): String {
+        if (liveReady) return queryGeminiLive(initialLive, obs)
+        return try {
+            queryGeminiLive(initialLive, obs)
+        } catch (firstErr: Exception) {
+            if (closed || liveReady) throw firstErr
+            val cur = activeConfig.optString("model")
+            failedModels += cur
+            var lastErr: Exception = firstErr
+            for (candidate in discoverCandidateModels("gemini_live").take(3)) {
+                if (closed) break
+                activeConfig.put("model", candidate)
+                val retryPrepared = callKernel(
+                    "prepareStep",
+                    JSONObject().put("config", activeConfig).put("observation", obs),
+                )
+                if (retryPrepared.optString("mode") != "gemini_live") continue
+                runCatching { liveSocket?.close() }
+                liveSocket = null
+                liveReady = false
+                try {
+                    val out = queryGeminiLive(retryPrepared.getJSONObject("live"), obs)
+                    ProviderConfig(owner).setModel("gemini_live", candidate)
+                    owner.showBanner("Switched to ${candidate.substringAfterLast('/')}")
+                    return out
+                } catch (err: Exception) {
+                    failedModels += candidate
+                    lastErr = err
+                }
+            }
+            activeConfig.put("model", cur)
+            throw lastErr
+        }
+    }
+
     private suspend fun postHttp(req: JSONObject): String = withContext(Dispatchers.IO) {
         val url = URL(req.getString("url"))
         val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -367,7 +459,7 @@ internal class MultiProviderSession(
             val stream = if (status in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (status !in 200..299) {
-                throw IOException("HTTP $status: ${body.take(180)}")
+                throw HttpStatusException(status, body, "HTTP $status: ${body.take(180)}")
             }
             body
         } finally {

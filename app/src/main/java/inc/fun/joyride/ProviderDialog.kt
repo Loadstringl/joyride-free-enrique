@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.*
+import kotlinx.coroutines.*
 
 /** Native dark Joyride dialogs for switching AI providers (free/BYOK/Pro) and typing tasks. */
 internal object ProviderDialog {
@@ -120,6 +121,14 @@ internal object ProviderDialog {
             addView(presetsRow)
         }
 
+        val fetchModelsLink = TextView(context).apply {
+            text = "↻ Fetch live models from API"
+            textSize = 12.5f
+            setTextColor(0xff67b3ff.toInt())
+            setPadding(0, dp(context, 4), 0, dp(context, 2))
+        }
+        val dialogScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
         val urlLabel = label(context, "Endpoint Base URL")
         val urlInput = styledInput(context, "https://...")
 
@@ -154,11 +163,30 @@ internal object ProviderDialog {
         gap(modelLabel, 10)
         gap(modelInput, 4)
         gap(presetsScroll, 6)
+        gap(fetchModelsLink, 2)
         gap(urlLabel, 10)
         gap(urlInput, 4)
         gap(confirmBox, 12)
         gap(voiceBox, 4)
         gap(errorBanner, 10)
+
+        fun renderPresetChips(items: List<String>) {
+            presetsRow.removeAllViews()
+            presetsScroll.visibility = if (items.isNotEmpty()) View.VISIBLE else View.GONE
+            for (preset in items) {
+                val chip = TextView(context).apply {
+                    text = preset.substringAfterLast('/')
+                    textSize = 12f
+                    setTextColor(0xff67b3ff.toInt())
+                    background = boxBg(context, 0xff1e293b.toInt(), 0x5567b3ff)
+                    setPadding(dp(context, 10), dp(context, 5), dp(context, 10), dp(context, 5))
+                    setOnClickListener { modelInput.setText(preset) }
+                }
+                presetsRow.addView(chip, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                    marginEnd = dp(context, 6)
+                })
+            }
+        }
 
         fun populate(spec: ProviderConfig.Spec) {
             selected = spec
@@ -180,27 +208,41 @@ internal object ProviderDialog {
             modelLabel.visibility = if (showModel) View.VISIBLE else View.GONE
             modelInput.visibility = if (showModel) View.VISIBLE else View.GONE
             presetsScroll.visibility = if (showModel && spec.presets.size > 1) View.VISIBLE else View.GONE
+            fetchModelsLink.visibility = if (showModel && spec.id != "deepseek") View.VISIBLE else View.GONE
+            fetchModelsLink.text = "↻ Fetch live models from API"
             modelInput.setText(config.model(spec.id))
 
-            presetsRow.removeAllViews()
-            for (preset in spec.presets) {
-                val chip = TextView(context).apply {
-                    text = preset.substringAfterLast('/')
-                    textSize = 12f
-                    setTextColor(0xff67b3ff.toInt())
-                    background = boxBg(context, 0xff1e293b.toInt(), 0x5567b3ff)
-                    setPadding(dp(context, 10), dp(context, 5), dp(context, 10), dp(context, 5))
-                    setOnClickListener { modelInput.setText(preset) }
-                }
-                presetsRow.addView(chip, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-                    marginEnd = dp(context, 6)
-                })
-            }
+            if (showModel) renderPresetChips(spec.presets) else presetsRow.removeAllViews()
 
             val showUrl = spec.id != "offline_demo" && spec.id != "chatgpt_skydive"
             urlLabel.visibility = if (showUrl) View.VISIBLE else View.GONE
             urlInput.visibility = if (showUrl) View.VISIBLE else View.GONE
             urlInput.setText(config.baseUrl(spec.id))
+        }
+
+        fetchModelsLink.setOnClickListener {
+            val spec = selected
+            val key = keyInput.text.toString().trim()
+            val url = urlInput.text.toString().trim()
+            if (spec.requiresKey && key.isEmpty() && spec.id != "openrouter") {
+                errorBanner.text = "Enter your ${spec.shortName} API key first to fetch live models."
+                errorBanner.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            errorBanner.visibility = View.GONE
+            fetchModelsLink.text = "Fetching live models…"
+            dialogScope.launch {
+                val found = runCatching {
+                    withContext(Dispatchers.IO) { ProviderConfig.fetchLiveModels(spec.id, url, key) }
+                }.getOrDefault(spec.presets)
+                if (selected.id == spec.id) {
+                    renderPresetChips(found)
+                    if (found.isNotEmpty() && modelInput.text.toString().trim() !in found) {
+                        modelInput.setText(found.first())
+                    }
+                    fetchModelsLink.text = "↻ Loaded ${found.size} models (tap chip to select)"
+                }
+            }
         }
 
         spinner.setSelection(specs.indexOfFirst { it.id == selected.id }.coerceAtLeast(0))
@@ -263,6 +305,7 @@ internal object ProviderDialog {
                 onSaved(selected)
             }
         }
+        dialog.setOnDismissListener { dialogScope.cancel() }
         dialog.show()
         return dialog
     }

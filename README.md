@@ -6,10 +6,10 @@ Built cleanly on top of MIT-licensed **Joyride** ([`fundotinc/joyride`](https://
 
 | Provider ID | Mode / Transport | Requirements |
 | :--- | :--- | :--- |
-| `gemini` | Google Gemini REST Vision + AX Tree (`gemini-2.5-flash`) | Free Google AI Studio key |
+| `gemini` | Google Gemini REST Vision + AX Tree (`gemini-3.8-flash` + auto-discovery) | Free Google AI Studio key |
 | `gemini_live` | Google Gemini Live Bidirectional WebSocket (`BidiGenerateContent`) | Google AI Studio key |
 | `openrouter` | OpenRouter Chat Completions (supports `:free` vision & reasoning models) | OpenRouter API key |
-| `claude` | Anthropic Claude Messages API (`claude-haiku-4-5`, `claude-sonnet-4-5`) | Anthropic API key |
+| `claude` | Anthropic Claude Messages API (`claude-haiku-5-5`, `claude-sonnet-5-5`) | Anthropic API key |
 | `openai` | OpenAI Standard API (`/v1/chat/completions`, no Pro subscription needed) | OpenAI API key |
 | `deepseek` | DeepSeek Chat / Reasoner controlled via Accessibility UI Element Tree | DeepSeek API key |
 | `groq` | Groq Cloud Llama Vision / Chat | Groq free-tier key |
