@@ -1,0 +1,55 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="app_name" translatable="false">Joyride 2.0</string>
+    <string name="skydive_access_title">Skydive isn\'t available on your account</string>
+    <string name="skydive_access_detail">ChatGPT Skydive requires ChatGPT Pro in supported regions. Switch to Free Gemini, OpenRouter, Claude, DeepSeek, or Local Ollama below to keep using Joy without Pro.</string>
+    <string name="switch_account">Switch account or provider</string>
+    <string name="controls_name">Joyride Controls</string>
+    <string name="controls_wait">Connecting to Joyride Controls…</string>
+    <string name="controls_timeout">Joyride Controls didn’t connect. Tap Start to try again.</string>
+    <string name="controls_hint">Tap %1$s.\nBlocked? Return to Joyride.</string>
+    <string name="home_credit">Based on <a href="https://github.com/fundotinc/joyride">Joyride (MIT)</a> · Multi-provider Free &amp; BYOK Edition</string>
+    <string name="more_options">More options</string>
+    <string name="ai_provider">AI Provider &amp; API Key</string>
+    <string name="type_task">Type or run a task</string>
+    <string name="safety_confirm">Confirm risky actions</string>
+    <string name="voice_mode">Continuous voice loop</string>
+    <string name="replay_setup">Replay setup</string>
+    <string name="sign_out">Sign out &amp; clear keys</string>
+    <string name="widget_name">Start Joyride</string>
+    <string name="widget_description">Start a voice session with Joy.</string>
+    <string name="add_widget">Add Widget to Home</string>
+    <string name="add_tile">Add to Quick Settings</string>
+    <string name="tile_active">Active</string>
+    <string name="tile_inactive">Inactive</string>
+    <string name="tile_already_added">Joyride is already in Quick Settings.</string>
+    <string name="manual_tile">Open Quick Settings, tap Edit, and add Joyride.</string>
+    <string name="manual_widget">Touch and hold an empty spot on your Home screen, then choose Widgets → Joyride 2.0 → Start Joyride.</string>
+    <!-- The animation paints each dot independently. -->
+    <string name="connecting" tools:ignore="TypographyEllipsis">Connecting...</string>
+    <string name="listening">Listening</string>
+    <string name="voice_greeting">"Let's ride!"</string>
+    <string name="working">Working</string>
+    <string name="access">During a session, Joyride reads the focused window, taps, swipes and edits text on your behalf. Screen sharing starts separately. Return to Joyride and tap Stop to end control.</string>
+    <string name="meet_joy">Open the foil pouch to meet Joy</string>
+    <string name="greeting">"Hi, I'm Joy."</string>
+    <string name="sharing_notice">Use any free or BYOK AI key (Gemini, OpenRouter, DeepSeek, Claude, OpenAI, Ollama) or ChatGPT Pro Skydive.</string>
+    <string name="provider_setup_title">I can run with any AI you pick</string>
+    <string name="use_free_ai">Use Free / Own AI Key</string>
+    <string name="sign_in_chatgpt">Sign in with ChatGPT (Pro)</string>
+    <string name="enable_controls">Turn on %1$s to let Joy use any apps you have installed.</string>
+    <string name="access_help_title">Did Android block Joyride?</string>
+    <string name="access_help">In App info, tap ⋮ and choose\n<b>Allow restricted settings</b>.</string>
+    <string name="open_app_info">Open App info</string>
+    <string name="retry_title">Back to Accessibility</string>
+    <string name="retry_help">Tap <b>^1</b>, then turn on\n<b>Use ^1</b>.</string>
+    <string name="still_blocked">Still blocked?</string>
+    <string name="open_accessibility">Open Accessibility</string>
+    <string name="start_voice">Start Joyride with voice</string>
+    <string name="stop_session">Stop Joyride</string>
+    <string name="session_active">Joyride is active</string>
+    <string name="sign_in_channel">Sign-in</string>
+    <string name="signing_in">Signing in to ChatGPT…</string>
+    <string name="return_to_finish">Return to Joyride to finish signing in. You can close this tab.</string>
+    <string name="login_cancelled">Sign-in didn’t complete. Return to Joyride to try again.</string>
+    <string name="pill_timeout">Max session length hit</string>
+</resources>

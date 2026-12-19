@@ -1,0 +1,608 @@
+// Unified Multi-Provider AI Engine for Joyride Open.
+// Supports ChatGPT Pro Skydive plus free/BYOK Gemini, Gemini Live, Claude,
+// OpenAI API, DeepSeek, OpenRouter (:free models), Groq, Ollama & Offline Demo.
+
+export const PROVIDER_CATALOG = Object.freeze({
+  gemini: {
+    id: 'gemini',
+    name: 'Google Gemini (Free API Tier)',
+    shortName: 'Gemini',
+    kind: 'gemini',
+    requiresKey: true,
+    supportsVision: true,
+    defaultModel: 'gemini-2.5-flash',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    presets: [
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.0-flash',
+      'gemini-3.1-flash-lite-preview',
+    ],
+    keyHint: 'Free AI Studio key from aistudio.google.com',
+  },
+  gemini_live: {
+    id: 'gemini_live',
+    name: 'Google Gemini Live (Realtime Voice)',
+    shortName: 'Gemini Live',
+    kind: 'gemini_live',
+    requiresKey: true,
+    supportsVision: true,
+    defaultModel: 'models/gemini-2.5-flash-native-audio-preview-12-2025',
+    baseUrl: 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
+    presets: [
+      'models/gemini-2.5-flash-native-audio-preview-12-2025',
+      'models/gemini-2.0-flash-live-001',
+    ],
+    keyHint: 'Real-time WebSocket stream with Google AI Studio key',
+  },
+  openrouter: {
+    id: 'openrouter',
+    name: 'OpenRouter (Free & Paid Models)',
+    shortName: 'OpenRouter',
+    kind: 'openai_compat',
+    requiresKey: true,
+    supportsVision: true,
+    defaultModel: 'google/gemini-2.0-flash-exp:free',
+    baseUrl: 'https://openrouter.ai/api/v1/chat/completions',
+    presets: [
+      'google/gemini-2.0-flash-exp:free',
+      'qwen/qwen2.5-vl-72b-instruct:free',
+      'meta-llama/llama-3.2-11b-vision-instruct:free',
+      'deepseek/deepseek-chat-v3-0324:free',
+      'anthropic/claude-haiku-4.5',
+    ],
+    keyHint: 'Free `:free` models available with openrouter.ai key',
+  },
+  claude: {
+    id: 'claude',
+    name: 'Anthropic Claude API',
+    shortName: 'Claude',
+    kind: 'anthropic',
+    requiresKey: true,
+    supportsVision: true,
+    defaultModel: 'claude-haiku-4-5-20251001',
+    baseUrl: 'https://api.anthropic.com/v1/messages',
+    presets: [
+      'claude-haiku-4-5-20251001',
+      'claude-sonnet-4-5-20250929',
+    ],
+    keyHint: 'Anthropic Console key (console.anthropic.com)',
+  },
+  openai: {
+    id: 'openai',
+    name: 'OpenAI API (Pay-As-You-Go Key)',
+    shortName: 'OpenAI API',
+    kind: 'openai_compat',
+    requiresKey: true,
+    supportsVision: true,
+    defaultModel: 'gpt-4o-mini',
+    baseUrl: 'https://api.openai.com/v1/chat/completions',
+    presets: [
+      'gpt-4o-mini',
+      'gpt-4.1-mini',
+      'gpt-5-mini',
+      'gpt-4o',
+    ],
+    keyHint: 'Standard OpenAI API key — no ChatGPT Pro subscription needed',
+  },
+  deepseek: {
+    id: 'deepseek',
+    name: 'DeepSeek API (AX-Tree Control)',
+    shortName: 'DeepSeek',
+    kind: 'openai_compat',
+    requiresKey: true,
+    supportsVision: false,
+    defaultModel: 'deepseek-chat',
+    baseUrl: 'https://api.deepseek.com/chat/completions',
+    presets: [
+      'deepseek-chat',
+      'deepseek-reasoner',
+    ],
+    keyHint: 'DeepSeek key — controls apps via live UI Accessibility tree',
+  },
+  groq: {
+    id: 'groq',
+    name: 'Groq Cloud (Fast Free Tier)',
+    shortName: 'Groq',
+    kind: 'openai_compat',
+    requiresKey: true,
+    supportsVision: true,
+    defaultModel: 'meta-llama/llama-4-scout-17b-16e-instruct',
+    baseUrl: 'https://api.groq.com/openai/v1/chat/completions',
+    presets: [
+      'meta-llama/llama-4-scout-17b-16e-instruct',
+      'llama-3.3-70b-versatile',
+    ],
+    keyHint: 'Fast inference free tier key from console.groq.com',
+  },
+  ollama: {
+    id: 'ollama',
+    name: 'Local Ollama / Custom Endpoint',
+    shortName: 'Local Ollama',
+    kind: 'openai_compat',
+    requiresKey: false,
+    supportsVision: true,
+    defaultModel: 'qwen2.5vl:7b',
+    baseUrl: 'http://127.0.0.1:11434/v1/chat/completions',
+    presets: [
+      'qwen2.5vl:7b',
+      'qwen3-vl:4b',
+      'llava:7b',
+      'gemma3:4b',
+    ],
+    keyHint: '100% free & private local/LAN OpenAI-compatible server',
+  },
+  chatgpt_skydive: {
+    id: 'chatgpt_skydive',
+    name: 'ChatGPT Pro (Official Skydive WebRTC)',
+    shortName: 'ChatGPT Pro',
+    kind: 'chatgpt_skydive',
+    requiresKey: false,
+    supportsVision: true,
+    defaultModel: 'skydive',
+    baseUrl: 'https://chatgpt.com/realtime/sd',
+    presets: ['skydive'],
+    keyHint: 'Requires ChatGPT Pro account outside EU/UK/CH',
+  },
+  offline_demo: {
+    id: 'offline_demo',
+    name: 'Offline Demo & Instant Commands',
+    shortName: 'Offline Demo',
+    kind: 'offline',
+    requiresKey: false,
+    supportsVision: false,
+    defaultModel: 'instant-local',
+    baseUrl: '',
+    presets: ['instant-local'],
+    keyHint: 'Works with zero API key: open apps, scroll, back, home, draw',
+  },
+});
+
+const NON_VISION_MODEL_HINTS = /(?:deepseek-chat|deepseek-reasoner|deepseek-r1|llama-3\.3|qwen3-coder|mixtral)/i;
+
+export function providerMeta(id) {
+  return PROVIDER_CATALOG[id] ?? PROVIDER_CATALOG.gemini;
+}
+
+export function providerSupportsVision(config) {
+  const meta = providerMeta(config?.providerId);
+  if (typeof config?.supportsVision === 'boolean') return config.supportsVision;
+  if (!meta.supportsVision) return false;
+  const model = String(config?.model || meta.defaultModel);
+  if (NON_VISION_MODEL_HINTS.test(model)) return false;
+  return true;
+}
+
+export function providerFormatElements(elements = []) {
+  if (!Array.isArray(elements) || !elements.length) return '(no accessibility elements captured)';
+  return elements.slice(0, 120).map(e => {
+    const flags = [
+      e.clickable ? 'clickable' : '',
+      e.editable ? 'editable' : '',
+      e.scrollable ? 'scrollable' : '',
+      e.focused ? 'focused' : '',
+    ].filter(Boolean).join(',');
+    const name = JSON.stringify(e.label || e.text || e.desc || '');
+    return `#${e.id} [${e.role || 'view'}] ${name} (${e.x},${e.y} ${e.w}x${e.h})${flags ? ' ' + flags : ''}`;
+  }).join('\n');
+}
+
+export function providerSystemPrompt(screenWidth, screenHeight) {
+  return [
+    'You are Joy, a fast Android phone assistant operating inside Joyride.',
+    `Screen image / pointer coordinates are in pixels: 0 <= x < ${screenWidth}, 0 <= y < ${screenHeight}.`,
+    'Reply ONLY with one valid JSON object using this schema:',
+    '{"label":"short HUD text","say":"optional short spoken reply","done":false,"actions":[...]}',
+    'Allowed action objects inside "actions" (keep batches short: 1-3 steps, wait for next screen after navigation):',
+    '- {"type":"tap_element","element":ID} (prefer this whenever element #ID is in the UI list!)',
+    '- {"type":"tap","x":X,"y":Y}',
+    '- {"type":"double_tap","x":X,"y":Y}',
+    '- {"type":"long_press","x":X,"y":Y}',
+    '- {"type":"type","text":"STRING"} (or {"type":"type_element","element":ID,"text":"STRING"})',
+    '- {"type":"swipe","from_x":X1,"from_y":Y1,"to_x":X2,"to_y":Y2}',
+    '- {"type":"scroll","dy":400,"dx":0} (positive dy scrolls down/forward, negative scrolls up)',
+    '- {"type":"key","key":"back"|"home"|"recents"|"enter"|"spotlight"}',
+    '- {"type":"open_app","app":"Chrome"} (opens installed Android app by name)',
+    '- {"type":"ink","points":["x1,y1","x2,y2"],"color":"blue"} or {"type":"ink_text","x":X,"y":Y,"text":"Label"} or {"type":"clear_ink"}',
+    '- {"type":"wait","ms":500}',
+    'Never guess password or OTP fields. Set "done":true once the user task is finished and include a brief "say" summary.',
+  ].join('\n');
+}
+
+export function buildProviderUserText(observation) {
+  const {
+    task = '',
+    step = 1,
+    foregroundPackage = '',
+    elements = [],
+    history = [],
+    screenWidth = 540,
+    screenHeight = 1200,
+    lastError = '',
+  } = observation || {};
+  const lines = [
+    `Goal: ${task}`,
+    `Step: ${step} | Screen: ${screenWidth}x${screenHeight} | Foreground app: ${foregroundPackage || 'unknown'}`,
+  ];
+  if (lastError) lines.push(`Previous action note: ${lastError}`);
+  if (Array.isArray(history) && history.length) {
+    lines.push('Recent steps:\n' + history.slice(-6).map((h, i) => `${i + 1}. ${h}`).join('\n'));
+  }
+  lines.push('Interactive Accessibility UI Elements:\n' + providerFormatElements(elements));
+  return lines.join('\n\n');
+}
+
+function normalizedEndpoint(baseUrl) {
+  return String(baseUrl || '').trim().replace(/\/+$/, '');
+}
+
+export function buildProviderRequest(config, observation) {
+  const meta = providerMeta(config?.providerId);
+  const model = String(config?.model || meta.defaultModel).trim() || meta.defaultModel;
+  const apiKey = String(config?.apiKey || '').trim();
+  const useVision = Boolean(observation?.screenshotBase64) && providerSupportsVision({ ...config, model });
+  const w = observation?.screenWidth || 540;
+  const h = observation?.screenHeight || 1200;
+  const system = providerSystemPrompt(w, h);
+  const userText = buildProviderUserText(observation);
+
+  if (meta.kind === 'offline' || meta.kind === 'chatgpt_skydive') {
+    throw Error(`Provider "${meta.id}" does not use REST request building`);
+  }
+
+  if (meta.kind === 'gemini') {
+    const base = normalizedEndpoint(config?.baseUrl || meta.baseUrl);
+    const url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
+    const parts = [];
+    if (useVision) {
+      parts.push({ inlineData: { mimeType: 'image/jpeg', data: observation.screenshotBase64 } });
+    }
+    parts.push({ text: userText });
+    return {
+      url,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(apiKey ? { 'x-goog-api-key': apiKey } : {}),
+      },
+      body: {
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: 'user', parts }],
+        generationConfig: {
+          temperature: 0.1,
+          maxOutputTokens: 1024,
+          responseMimeType: 'application/json',
+        },
+      },
+    };
+  }
+
+  if (meta.kind === 'anthropic') {
+    const url = normalizedEndpoint(config?.baseUrl || meta.baseUrl);
+    const content = [];
+    if (useVision) {
+      content.push({
+        type: 'image',
+        source: { type: 'base64', media_type: 'image/jpeg', data: observation.screenshotBase64 },
+      });
+    }
+    content.push({ type: 'text', text: userText });
+    return {
+      url,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'anthropic-version': '2023-06-01',
+        ...(apiKey ? { 'x-api-key': apiKey } : {}),
+      },
+      body: {
+        model,
+        max_tokens: 1024,
+        system,
+        messages: [{ role: 'user', content }],
+      },
+    };
+  }
+
+  // Unified OpenAI-compatible path: OpenAI API, OpenRouter, DeepSeek, Groq, Ollama, Custom.
+  const url = normalizedEndpoint(config?.baseUrl || meta.baseUrl);
+  const userContent = useVision
+    ? [
+        { type: 'text', text: userText },
+        { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${observation.screenshotBase64}`, detail: 'high' } },
+      ]
+    : userText;
+
+  const extraHeaders = meta.id === 'openrouter'
+    ? { 'HTTP-Referer': 'https://github.com/fun-open/joyride-open', 'X-Title': 'Joyride Open' }
+    : {};
+
+  const body = {
+    model,
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: userContent },
+    ],
+    max_tokens: 1024,
+    ...(model.includes('reasoner') ? {} : { temperature: 0.1 }),
+  };
+
+  if (['openai', 'openrouter', 'deepseek', 'groq'].includes(meta.id) && !model.includes('reasoner')) {
+    body.response_format = { type: 'json_object' };
+  }
+
+  return {
+    url,
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      ...extraHeaders,
+    },
+    body,
+  };
+}
+
+export function buildGeminiLiveSetup(config, screenWidth = 540, screenHeight = 1200) {
+  const meta = providerMeta('gemini_live');
+  const model = String(config?.model || meta.defaultModel).trim();
+  const fullModel = model.startsWith('models/') ? model : `models/${model}`;
+  return {
+    url: normalizedEndpoint(config?.baseUrl || meta.baseUrl),
+    headers: config?.apiKey ? { 'x-goog-api-key': String(config.apiKey).trim() } : {},
+    setupMessage: {
+      setup: {
+        model: fullModel,
+        generationConfig: {
+          responseModalities: ['TEXT'],
+          temperature: 0.2,
+        },
+        systemInstruction: {
+          parts: [{ text: providerSystemPrompt(screenWidth, screenHeight) }],
+        },
+      },
+    },
+  };
+}
+
+function extractTextFromRaw(providerId, rawPayload) {
+  const data = typeof rawPayload === 'string' ? JSON.parse(rawPayload) : rawPayload;
+  if (!data || typeof data !== 'object') throw Error('Empty model response');
+  if (data.error) {
+    const msg = typeof data.error === 'string' ? data.error : data.error.message || JSON.stringify(data.error);
+    throw Error(`Provider error: ${msg}`);
+  }
+  const meta = providerMeta(providerId);
+  if (meta.kind === 'gemini' || meta.kind === 'gemini_live') {
+    const candParts = data.candidates?.[0]?.content?.parts
+      || data.serverContent?.modelTurn?.parts
+      || [];
+    const text = candParts.map(p => p?.text).filter(Boolean).join('\n');
+    if (text) return text;
+    const reason = data.candidates?.[0]?.finishReason;
+    throw Error(`Gemini returned no text (${reason || 'empty'})`);
+  }
+  if (meta.kind === 'anthropic') {
+    const text = (data.content || []).filter(b => b?.type === 'text').map(b => b.text).join('\n');
+    if (text) return text;
+    throw Error('Claude returned empty content');
+  }
+  const msg = data.choices?.[0]?.message;
+  if (typeof msg?.content === 'string' && msg.content.trim()) return msg.content;
+  if (Array.isArray(msg?.content)) {
+    const joined = msg.content.map(c => c?.text).filter(Boolean).join('\n');
+    if (joined.trim()) return joined;
+  }
+  if (typeof data.output_text === 'string' && data.output_text.trim()) return data.output_text;
+  throw Error('Model response did not include assistant text');
+}
+
+export function extractJsonObject(rawText) {
+  const text = String(rawText || '').trim();
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
+  const candidate = fenced ? fenced[1].trim() : text;
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    const start = candidate.indexOf('{');
+    const end = candidate.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      return JSON.parse(candidate.slice(start, end + 1));
+    }
+    throw Error('Model did not return valid JSON');
+  }
+}
+
+export function parseProviderResponse(providerId, rawPayload) {
+  const text = extractTextFromRaw(providerId, rawPayload);
+  const obj = extractJsonObject(text);
+  const actions = Array.isArray(obj.actions) ? obj.actions.slice(0, 12) : [];
+  return {
+    thought: typeof obj.thought === 'string' ? obj.thought.slice(0, 300) : '',
+    label: typeof obj.label === 'string' ? obj.label.trim().slice(0, 120) : '',
+    say: typeof obj.say === 'string' ? obj.say.trim().slice(0, 500) : '',
+    done: Boolean(obj.done),
+    actions,
+  };
+}
+
+export function offlinePlan(instruction, observation = {}) {
+  const raw = String(instruction || '').trim();
+  const low = raw.toLowerCase();
+  const w = observation.screenWidth || 540;
+  const h = observation.screenHeight || 1200;
+  const elements = observation.elements || [];
+
+  if (!raw) {
+    return { label: 'Ready', say: 'Ask me to open an app, scroll, draw, or tap something.', done: true, actions: [] };
+  }
+  const openMatch = /^open\s+(.+)$/i.exec(raw);
+  if (openMatch) {
+    const app = openMatch[1].trim().replace(/^["']|["']$/g, '');
+    return {
+      label: `Opening ${app}`,
+      say: `Opening ${app}.`,
+      done: true,
+      actions: [{ type: 'open_app', app }],
+    };
+  }
+  if (/^(go\s+)?back$/.test(low)) {
+    return { label: 'Going back', say: '', done: true, actions: [{ type: 'key', key: 'back' }] };
+  }
+  if (/^(go\s+)?home$/.test(low)) {
+    return { label: 'Going home', say: '', done: true, actions: [{ type: 'key', key: 'home' }] };
+  }
+  if (/^scroll\s+(down|up|left|right)/.test(low)) {
+    const dir = low.split(/\s+/)[1];
+    const dy = dir === 'down' ? 420 : dir === 'up' ? -420 : 0;
+    const dx = dir === 'right' ? 220 : dir === 'left' ? -220 : 0;
+    return { label: `Scrolling ${dir}`, say: '', done: true, actions: [{ type: 'scroll', dx, dy }] };
+  }
+  if (/^(draw|circle|highlight)\b/.test(low)) {
+    const cx = Math.floor(w / 2), cy = Math.floor(h / 2), r = Math.min(80, Math.floor(w / 5));
+    const pts = [];
+    for (let i = 0; i <= 16; i++) {
+      const a = (Math.PI * 2 * i) / 16;
+      pts.push(`${Math.round(cx + r * Math.cos(a))},${Math.round(cy + r * Math.sin(a))}`);
+    }
+    return {
+      label: 'Drawing highlight',
+      say: 'Highlighted the center.',
+      done: true,
+      actions: [
+        { type: 'ink', tool: 'pen3', points: pts, color: 'blue' },
+        { type: 'ink_text', x: Math.max(20, cx - 70), y: Math.max(80, cy + r + 16), text: 'Look here', color: 'white' },
+      ],
+    };
+  }
+  if (/^clear(\s+ink)?$/.test(low)) {
+    return { label: 'Cleared', say: '', done: true, actions: [{ type: 'clear_ink' }] };
+  }
+  const tapMatch = /^(?:tap|click|press)\s+(.+)$/i.exec(raw);
+  if (tapMatch) {
+    const query = tapMatch[1].trim().toLowerCase();
+    const hit = elements.find(e =>
+      [e.label, e.text, e.desc].filter(Boolean).some(v => v.toLowerCase().includes(query))
+    );
+    if (hit) {
+      return {
+        label: `Tapping ${hit.label || hit.text || query}`,
+        say: '',
+        done: true,
+        actions: [{ type: 'tap_element', element: hit.id }],
+      };
+    }
+  }
+  return {
+    label: 'Offline Demo',
+    say: 'Offline Demo supports open, scroll, back, home, draw, clear, or connect Gemini/OpenRouter for full vision AI.',
+    done: true,
+    actions: [{ type: 'ink_text', x: Math.round(w * 0.12), y: Math.round(h * 0.25), text: 'Add Gemini / OpenRouter key in Menu for full AI!', color: 'blue' }],
+  };
+}
+
+function clampCoord(v, limit) {
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(limit - 1, n));
+}
+
+export function resolveElementPoint(action, elements, frame) {
+  if (action.element != null) {
+    const el = (elements || []).find(e => e.id === Number(action.element));
+    if (!el) throw Error(`Element #${action.element} not found on current screen`);
+    return {
+      x: clampCoord(el.x, frame.width),
+      y: clampCoord(el.y, frame.height),
+      label: el.label || el.text || el.desc || `#${el.id}`,
+    };
+  }
+  return {
+    x: clampCoord(action.x, frame.width),
+    y: clampCoord(action.y, frame.height),
+    label: '',
+  };
+}
+
+// Translates model actions into a normalized execution list combining Skydive
+// computer-use primitives and Android native app-launch/TTS commands.
+export function planToAndroidSteps(plan, observation, safetyResult) {
+  const w = observation?.screenWidth || 540;
+  const h = observation?.screenHeight || 1200;
+  const frame = { width: w, height: h };
+  const elements = observation?.elements || [];
+  const steps = [];
+
+  if (plan.label) {
+    steps.push({ kind: 'announce', text: plan.label });
+  }
+  if (safetyResult?.verdict === 'deny') {
+    steps.push({ kind: 'announce', text: safetyResult.reason || 'Blocked for safety' });
+    return { steps, done: true, say: safetyResult.reason || 'Blocked for safety', requiresConfirm: null };
+  }
+
+  for (const action of plan.actions || []) {
+    const type = String(action?.type || '').toLowerCase();
+    if (type === 'tap' || type === 'click' || type === 'tap_element') {
+      const pt = resolveElementPoint(action, elements, frame);
+      steps.push({ kind: 'click', x: pt.x, y: pt.y, button: 'left', count: 1 });
+    } else if (type === 'double_tap') {
+      const pt = resolveElementPoint(action, elements, frame);
+      steps.push({ kind: 'click', x: pt.x, y: pt.y, button: 'left', count: 2 });
+    } else if (type === 'long_press' || type === 'right_click') {
+      const pt = resolveElementPoint(action, elements, frame);
+      steps.push({ kind: 'click', x: pt.x, y: pt.y, button: 'right', count: 1 });
+    } else if (type === 'type' || type === 'type_element') {
+      if (action.element != null) {
+        const pt = resolveElementPoint(action, elements, frame);
+        steps.push({ kind: 'click', x: pt.x, y: pt.y, button: 'left', count: 1 });
+        steps.push({ kind: 'wait', ms: 180 });
+      }
+      steps.push({ kind: 'type_text', text: String(action.text || '') });
+    } else if (type === 'swipe' || type === 'drag') {
+      const fromX = clampCoord(action.from_x ?? action.x1 ?? w / 2, w);
+      const fromY = clampCoord(action.from_y ?? action.y1 ?? h * 0.7, h);
+      const toX = clampCoord(action.to_x ?? action.x2 ?? w / 2, w);
+      const toY = clampCoord(action.to_y ?? action.y2 ?? h * 0.3, h);
+      steps.push({ kind: 'drag', from_x: fromX, from_y: fromY, to_x: toX, to_y: toY });
+    } else if (type === 'scroll') {
+      const dx = Math.round(Number(action.dx || 0));
+      const dy = Math.round(Number(action.dy ?? 380));
+      steps.push({ kind: 'scroll', x: Math.floor(w / 2), y: Math.floor(h / 2), dx, dy });
+    } else if (type === 'key') {
+      steps.push({ kind: 'press_key', key: String(action.key || 'back') });
+    } else if (type === 'open_app') {
+      steps.push({ kind: 'open_app', app: String(action.app || '') });
+    } else if (type === 'ink') {
+      steps.push({
+        kind: 'ink',
+        tool: action.tool || 'pen3',
+        points: Array.isArray(action.points) ? action.points : [],
+        color: action.color || 'blue',
+        size: Number(action.size || 6),
+      });
+    } else if (type === 'ink_text') {
+      const tx = clampCoord(action.x ?? Math.round(w * 0.15), w);
+      const ty = clampCoord(action.y ?? Math.round(h * 0.25), h);
+      steps.push({
+        kind: 'ink_text',
+        points: [`${tx},${ty}`],
+        text: String(action.text || ''),
+        color: action.color || 'white',
+        size: Number(action.size || 24),
+      });
+    } else if (type === 'clear_ink') {
+      steps.push({ kind: 'clear_ink' });
+    } else if (type === 'wait') {
+      const ms = Math.max(50, Math.min(5000, Math.round(Number(action.ms || 400))));
+      steps.push({ kind: 'wait', ms });
+    }
+  }
+
+  return {
+    steps,
+    done: Boolean(plan.done),
+    say: plan.say || '',
+    requiresConfirm: safetyResult?.verdict === 'confirm' ? safetyResult : null,
+  };
+}

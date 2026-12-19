@@ -1,0 +1,539 @@
+package inc.`fun`.joyride.skydive
+
+import android.accessibilityservice.AccessibilityService
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.ColorSpace
+import android.os.Handler
+import android.os.Looper
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.util.Base64
+import android.util.Log
+import android.view.Display
+import com.dokar.quickjs.QuickJs
+import inc.`fun`.joyride.ProviderConfig
+import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import java.util.concurrent.Executors
+import kotlin.coroutines.resume
+
+/** Runs free/BYOK AI providers (Gemini, Gemini Live, Claude, OpenAI, DeepSeek, OpenRouter, Ollama, Demo). */
+internal class MultiProviderSession(
+    private val owner: SkydiveForeground,
+    private val ax: SkydiveWindows,
+    private val configJson: JSONObject,
+    private val initialTask: String,
+    private val voiceLoop: Boolean,
+    private val captureSize: Pair<Int, Int>,
+) : AutoCloseable {
+    private val main = Handler(Looper.getMainLooper())
+    private val kernelDispatcher = Executors.newSingleThreadExecutor { Thread(it, "Joyride-Brain") }.asCoroutineDispatcher()
+    private val scope = CoroutineScope(SupervisorJob() + kernelDispatcher)
+    private val confirmOverlay = SkydiveConfirmOverlay(ax)
+    private val history = mutableListOf<String>()
+
+    private var js: QuickJs? = null
+    private var liveSocket: GeminiLiveSocket? = null
+    private var liveReady = false
+    private var speech: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    private var activeJob: Job? = null
+    @Volatile private var closed = false
+    @Volatile private var busy = false
+
+    fun start() {
+        main.post {
+            tts = TextToSpeech(owner) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    tts?.language = Locale.getDefault()
+                }
+            }
+        }
+        scope.launch {
+            try {
+                initKernel()
+                main.post {
+                    owner.connected(voice = initialTask.isEmpty())
+                    if (initialTask.isNotEmpty()) {
+                        launchTask(initialTask)
+                    } else {
+                        listenNextVoiceTurn()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("Joyride", "Multi-provider start failed", e)
+                fail("Could not start AI session: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private suspend fun initKernel() {
+        val engine = QuickJs.create(kernelDispatcher)
+        fun asset(name: String) = owner.assets.open("skydive/$name").bufferedReader().use { it.readText() }
+        val combined = listOf("safety.mjs", "providers.mjs", "multi_host.mjs").joinToString("\n") { file ->
+            asset(file).lineSequence()
+                .filterNot { it.startsWith("import ") }
+                .joinToString("\n") { it.removePrefix("export ") }
+        }
+        engine.evaluate<Unit>(combined)
+        js = engine
+    }
+
+    private suspend fun callKernel(method: String, payload: JSONObject): JSONObject =
+        withContext(kernelDispatcher) {
+            val engine = js ?: error("Brain closed")
+            val mLiteral = JSONObject.quote(method)
+            val pLiteral = JSONObject.quote(payload.toString())
+            val raw = engine.evaluate<String>("globalThis.multiCall($mLiteral, $pLiteral)")
+            JSONObject(raw)
+        }
+
+    fun interrupt() {
+        activeJob?.cancel()
+        busy = false
+        confirmOverlay.cancel()
+    }
+
+    private fun launchTask(taskText: String) {
+        if (closed || taskText.isBlank()) return
+        activeJob?.cancel()
+        activeJob = scope.launch {
+            executeGoal(taskText.trim())
+            if (!closed && initialTask.isEmpty() && voiceLoop) {
+                delay(450)
+                main.post { if (!closed) listenNextVoiceTurn() }
+            } else if (!closed && initialTask.isNotEmpty()) {
+                delay(1200)
+                main.post { if (!closed) owner.end(null) }
+            }
+        }
+    }
+
+    private fun listenNextVoiceTurn() {
+        if (closed || busy) return
+        if (!SpeechRecognizer.isRecognitionAvailable(owner)) {
+            owner.showBanner("Speech recognition unavailable on device")
+            return
+        }
+        speech?.destroy()
+        val recognizer = SpeechRecognizer.createSpeechRecognizer(owner)
+        speech = recognizer
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                owner.showBanner("Listening...")
+            }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+            override fun onError(error: Int) {
+                if (closed || !voiceLoop) return
+                // Restart silently on no-match/timeout so voice stays responsive.
+                main.postDelayed({ if (!closed && !busy) listenNextVoiceTurn() }, 700)
+            }
+            override fun onResults(results: Bundle?) {
+                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                if (spoken.isEmpty()) {
+                    main.postDelayed({ if (!closed && !busy) listenNextVoiceTurn() }, 500)
+                    return
+                }
+                if (spoken.equals("stop", ignoreCase = true) || spoken.equals("cancel", ignoreCase = true)) {
+                    main.post { owner.end("Stopped by voice") }
+                    return
+                }
+                owner.showBanner("Heard: $spoken")
+                launchTask(spoken)
+            }
+        })
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        runCatching { recognizer.startListening(intent) }.onFailure {
+            owner.showBanner("Mic error — try again")
+        }
+    }
+
+    private suspend fun executeGoal(task: String) {
+        busy = true
+        history.clear()
+        var lastError = ""
+        try {
+            val maxSteps = if (configJson.optString("providerId") == "offline_demo") 1 else 12
+            for (step in 1..maxSteps) {
+                if (closed || !currentCoroutineContext().isActive) break
+                val obs = captureObservation(task, step, lastError)
+                lastError = ""
+                val prepared = callKernel(
+                    "prepareStep",
+                    JSONObject().put("config", configJson).put("observation", obs),
+                )
+                val responseObj = when (prepared.getString("mode")) {
+                    "steps" -> prepared.getJSONObject("result")
+                    "http" -> {
+                        val req = prepared.getJSONObject("request")
+                        val rawBody = postHttp(req)
+                        callKernel(
+                            "processResponse",
+                            JSONObject()
+                                .put("config", configJson)
+                                .put("rawPayload", rawBody)
+                                .put("observation", obs),
+                        )
+                    }
+                    "gemini_live" -> {
+                        val rawLive = queryGeminiLive(prepared.getJSONObject("live"), obs)
+                        callKernel(
+                            "processResponse",
+                            JSONObject()
+                                .put("config", configJson)
+                                .put("rawPayload", rawLive)
+                                .put("observation", obs),
+                        )
+                    }
+                    else -> error("Unsupported runner mode")
+                }
+
+                val confirmObj = responseObj.optJSONObject("requiresConfirm")
+                if (confirmObj != null) {
+                    val reason = confirmObj.optString("reason", "Allow this action?")
+                    owner.showBanner("Waiting for confirmation...")
+                    val approved = confirmOverlay.ask(reason)
+                    if (!approved) {
+                        speak("Cancelled.")
+                        owner.showBanner("Cancelled by user")
+                        break
+                    }
+                }
+
+                val say = responseObj.optString("say").trim()
+                val label = responseObj.optString("label").trim()
+                val steps = responseObj.optJSONArray("steps") ?: JSONArray()
+
+                for (i in 0 until steps.length()) {
+                    if (closed || !currentCoroutineContext().isActive) break
+                    val err = runStep(steps.getJSONObject(i))
+                    if (err != null) {
+                        lastError = err
+                        break
+                    }
+                }
+
+                if (label.isNotEmpty()) history.add(label)
+                if (say.isNotEmpty()) {
+                    owner.showBanner(say)
+                    speak(say)
+                }
+                if (responseObj.optBoolean("done", false) && lastError.isEmpty()) break
+                delay(550)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val safeMsg = ProviderConfig(owner).redactSecrets(e.message ?: "Request failed")
+            Log.w("Joyride", "Step failed: ${e.javaClass.simpleName}: $safeMsg")
+            owner.showBanner(safeMsg.take(140))
+            speak("Something went wrong.")
+        } finally {
+            busy = false
+        }
+    }
+
+    private suspend fun captureObservation(task: String, step: Int, lastError: String): JSONObject {
+        val cw = captureSize.first
+        val ch = captureSize.second
+        val jpegB64 = captureScreenBase64(cw, ch)
+        val (pkg, elements) = withContext(Dispatchers.Main) {
+            val screen = owner.currentScreenBounds()
+            AccessibilityTree.snapshot(ax, owner.packageName, screen, cw, ch)
+        }
+        return JSONObject()
+            .put("task", task)
+            .put("step", step)
+            .put("screenWidth", cw)
+            .put("screenHeight", ch)
+            .put("foregroundPackage", pkg)
+            .put("screenshotBase64", jpegB64)
+            .put("elements", elements)
+            .put("lastError", lastError)
+            .put("history", JSONArray(history))
+    }
+
+    private suspend fun captureScreenBase64(targetW: Int, targetH: Int): String =
+        suspendCancellableCoroutine { cont ->
+            ax.takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                owner.mainExecutor,
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                        val b64 = try {
+                            screenshot.hardwareBuffer.use { hw ->
+                                val raw = Bitmap.wrapHardwareBuffer(hw, screenshot.colorSpace ?: ColorSpace.get(ColorSpace.Named.SRGB))
+                                    ?: return@use ""
+                                try {
+                                    val soft = if (raw.config == Bitmap.Config.HARDWARE) {
+                                        raw.copy(Bitmap.Config.ARGB_8888, false)
+                                    } else raw
+                                    val scaled = if (soft.width != targetW || soft.height != targetH) {
+                                        Bitmap.createScaledBitmap(soft, targetW, targetH, true)
+                                    } else soft
+                                    val baos = ByteArrayOutputStream()
+                                    scaled.compress(Bitmap.CompressFormat.JPEG, 72, baos)
+                                    if (scaled !== soft) scaled.recycle()
+                                    if (soft !== raw) soft.recycle()
+                                    Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                                } finally {
+                                    raw.recycle()
+                                }
+                            }
+                        } catch (_: Exception) {
+                            ""
+                        }
+                        if (cont.isActive) cont.resume(b64)
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        if (cont.isActive) cont.resume("")
+                    }
+                },
+            )
+        }
+
+    private suspend fun postHttp(req: JSONObject): String = withContext(Dispatchers.IO) {
+        val url = URL(req.getString("url"))
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = req.optString("method", "POST")
+            connectTimeout = 20_000
+            readTimeout = 45_000
+            doOutput = true
+            useCaches = false
+            val headers = req.optJSONObject("headers")
+            if (headers != null) {
+                for (k in headers.keys()) setRequestProperty(k, headers.getString(k))
+            }
+        }
+        try {
+            val bytes = req.getJSONObject("body").toString().toByteArray(Charsets.UTF_8)
+            conn.setFixedLengthStreamingMode(bytes.size)
+            conn.outputStream.use { it.write(bytes) }
+            val status = conn.responseCode
+            val stream = if (status in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (status !in 200..299) {
+                throw IOException("HTTP $status: ${body.take(180)}")
+            }
+            body
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private suspend fun queryGeminiLive(live: JSONObject, obs: JSONObject): String = withContext(Dispatchers.IO) {
+        val sock = liveSocket ?: GeminiLiveSocket().also { s ->
+            val hObj = live.getJSONObject("headers")
+            val headers = buildMap { for (k in hObj.keys()) put(k, hObj.getString(k)) }
+            s.connect(live.getString("url"), headers)
+            s.sendText(live.getJSONObject("setupMessage").toString())
+            // Consume setupComplete ack.
+            s.readJsonMessage()
+            liveSocket = s
+            liveReady = true
+        }
+        if (!liveReady) error("Gemini Live not ready")
+
+        val parts = JSONArray()
+        val img = obs.optString("screenshotBase64")
+        if (img.isNotEmpty()) {
+            parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", img)))
+        }
+        val prompt = buildString {
+            append("Goal: ").append(obs.getString("task")).append("\nStep: ").append(obs.getInt("step"))
+            append("\nElements:\n").append(obs.getJSONArray("elements").toString().take(3500))
+        }
+        parts.put(JSONObject().put("text", prompt))
+        val msg = JSONObject().put(
+            "clientContent",
+            JSONObject()
+                .put("turns", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+                .put("turnComplete", true),
+        )
+        sock.sendText(msg.toString())
+
+        val collected = StringBuilder()
+        while (!closed) {
+            val frame = sock.readJsonMessage() ?: error("Gemini Live connection closed")
+            val server = frame.optJSONObject("serverContent") ?: continue
+            val modelTurn = server.optJSONObject("modelTurn")
+            val mParts = modelTurn?.optJSONArray("parts")
+            if (mParts != null) {
+                for (i in 0 until mParts.length()) {
+                    val t = mParts.getJSONObject(i).optString("text")
+                    if (t.isNotEmpty()) collected.append(t)
+                }
+            }
+            if (server.optBoolean("turnComplete", false)) break
+        }
+        JSONObject().put(
+            "serverContent",
+            JSONObject().put(
+                "modelTurn",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", collected.toString()))),
+            ),
+        ).toString()
+    }
+
+    private suspend fun runStep(step: JSONObject): String? {
+        val kind = step.getString("kind")
+        return when (kind) {
+            "announce" -> {
+                owner.showBanner(step.getString("text"))
+                null
+            }
+            "wait" -> {
+                delay(step.optLong("ms", 350L))
+                null
+            }
+            "open_app" -> {
+                val ok = openInstalledApp(step.getString("app"))
+                if (ok) { delay(750); null } else "App not found: ${step.getString("app")}"
+            }
+            "ink", "ink_text", "clear_ink" -> {
+                val params = if (kind == "clear_ink") JSONObject().put("clear", true) else step
+                val ok = dispatchDirect("skydive_ink", params)
+                if (ok) null else "Ink skipped"
+            }
+            "click" -> {
+                val ok = dispatchDirect(
+                    "click",
+                    JSONObject()
+                        .put("x", step.getInt("x"))
+                        .put("y", step.getInt("y"))
+                        .put("mouse_button", if (step.optString("button") == "right") "right" else "left"),
+                )
+                if (step.optInt("count", 1) == 2 && ok) {
+                    delay(70)
+                    dispatchDirect("click", JSONObject().put("x", step.getInt("x")).put("y", step.getInt("y")).put("mouse_button", "left"))
+                }
+                delay(220)
+                if (ok) null else "Click rejected"
+            }
+            "drag" -> {
+                val ok = dispatchDirect(
+                    "drag",
+                    JSONObject()
+                        .put("from_x", step.getInt("from_x"))
+                        .put("from_y", step.getInt("from_y"))
+                        .put("to_x", step.getInt("to_x"))
+                        .put("to_y", step.getInt("to_y")),
+                )
+                delay(260)
+                if (ok) null else "Drag failed"
+            }
+            "scroll" -> {
+                val dx = step.optInt("dx", 0)
+                val dy = step.optInt("dy", 380)
+                val cw = captureSize.first
+                val ch = captureSize.second
+                val sx = (cw / 2).coerceIn(10, cw - 10)
+                val sy = (ch / 2).coerceIn(10, ch - 10)
+                val toY = (sy - dy).coerceIn(10, ch - 10)
+                val toX = (sx - dx).coerceIn(10, cw - 10)
+                val ok = dispatchDirect(
+                    "drag",
+                    JSONObject().put("from_x", sx).put("from_y", sy).put("to_x", toX).put("to_y", toY),
+                )
+                delay(260)
+                if (ok) null else "Scroll failed"
+            }
+            "type_text" -> {
+                val ok = dispatchDirect("type_text", JSONObject().put("text", step.getString("text")))
+                delay(180)
+                if (ok) null else "No editable text field focused"
+            }
+            "press_key" -> {
+                val k = step.getString("key").lowercase()
+                val ok = when (k) {
+                    "home" -> withContext(Dispatchers.Main) { ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) }
+                    "recents" -> withContext(Dispatchers.Main) { ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS) }
+                    else -> dispatchDirect("press_key", JSONObject().put("key", k))
+                }
+                delay(220)
+                if (ok) null else "Key press failed ($k)"
+            }
+            else -> null
+        }
+    }
+
+    private suspend fun dispatchDirect(method: String, params: JSONObject): Boolean =
+        suspendCancellableCoroutine { cont ->
+            main.post {
+                if (closed) {
+                    if (cont.isActive) cont.resume(false)
+                    return@post
+                }
+                owner.dispatchUnchecked(method, params) { ok ->
+                    if (cont.isActive) cont.resume(ok)
+                }
+            }
+        }
+
+    private fun openInstalledApp(query: String): Boolean {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return false
+        val pm = owner.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(intent, 0)
+        val best = apps.firstOrNull {
+            it.loadLabel(pm).toString().equals(q, ignoreCase = true)
+        } ?: apps.firstOrNull {
+            val label = it.loadLabel(pm).toString().lowercase()
+            val pkg = it.activityInfo.packageName.lowercase()
+            label.contains(q) || pkg.endsWith(".$q") || pkg.contains(q)
+        } ?: return false
+        val launch = pm.getLaunchIntentForPackage(best.activityInfo.packageName) ?: return false
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        owner.startActivity(launch)
+        return true
+    }
+
+    private fun speak(text: String) {
+        if (closed || text.isBlank()) return
+        main.post {
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "joy-${System.nanoTime()}")
+        }
+    }
+
+    private fun fail(reason: String) {
+        main.post { if (!closed) owner.end(reason) }
+    }
+
+    override fun close() {
+        closed = true
+        activeJob?.cancel()
+        confirmOverlay.cancel()
+        main.post {
+            speech?.destroy()
+            speech = null
+            tts?.stop()
+            tts?.shutdown()
+            tts = null
+        }
+        runCatching { liveSocket?.close() }
+        scope.launch {
+            js?.close()
+            kernelDispatcher.close()
+        }
+    }
+}
