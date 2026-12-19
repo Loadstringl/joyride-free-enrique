@@ -1,11 +1,11 @@
 package inc.`fun`.joyride
 
 import android.content.Context
-import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONObject
+import java.net.URI
 import java.security.Key
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -154,7 +154,7 @@ internal class ProviderConfig(context: Context) {
         fun validateBaseUrl(raw: String): String? {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return null
-            val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return "Enter a valid URL"
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return "Enter a valid URL"
             val scheme = uri.scheme?.lowercase().orEmpty()
             val host = uri.host?.lowercase().orEmpty()
             if (host.isEmpty()) return "URL must include a hostname"
