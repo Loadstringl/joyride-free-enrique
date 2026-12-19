@@ -57,8 +57,28 @@ internal class MultiProviderSession(
     private val conversationHistory = ArrayDeque<Pair<String, String>>(MAX_CONVERSATION_MESSAGES + 2)
     private val activeConfig = JSONObject(configJson.toString()).put("stream", true)
     private val failedModels = mutableSetOf<String>()
+    private var taskCounter = 0
 
     private class HttpStatusException(val status: Int, val body: String, message: String) : IOException(message)
+
+    private sealed class LaunchOutcome {
+        data class AlreadyForeground(val label: String, val pkg: String) : LaunchOutcome()
+        data class Launched(val label: String, val pkg: String, val verified: Boolean) : LaunchOutcome()
+        data class Ambiguous(val query: String, val candidates: List<String>) : LaunchOutcome()
+        data class NotFound(val query: String) : LaunchOutcome()
+    }
+
+    private data class StepExecOutcome(
+        val ok: Boolean,
+        val timedOut: Boolean = false,
+        val committed: Boolean = false,
+        val confirmedDispatched: Boolean = false,
+        val alreadySatisfied: Boolean = false,
+        val launchedPackage: String = "",
+        val launchedLabel: String = "",
+        val ambiguousCandidates: List<String> = emptyList(),
+        val message: String = "",
+    )
 
     private var js: QuickJs? = null
     private var lastCallJson: String? = null
@@ -262,80 +282,109 @@ internal class MultiProviderSession(
         var lastError = ""
         try {
             if (initialTask.isNotEmpty()) delay(100)
-            val maxSteps = if (activeConfig.optString("providerId") == "offline_demo") 1 else 12
+            val intentInit = callKernel(
+                "classifyIntent",
+                JSONObject().put("config", activeConfig).put(
+                    "observation",
+                    JSONObject().put("task", task).put("step", 1),
+                ),
+            )
+            if (intentInit.optString("intent") == "conversation") {
+                runConversationTurn(task)
+                return
+            }
+
+            val taskId = "tsk_${++taskCounter}"
+            var taskState = callKernel(
+                "initTaskState",
+                JSONObject().put("task", task).put("taskId", taskId),
+            )
+            val maxSteps = if (activeConfig.optString("providerId") == "offline_demo") 1 else 16
             var repairAttempts = 0
+
             for (step in 1..maxSteps) {
                 if (closed || !currentCoroutineContext().isActive) break
-                val forceDevice = step > 1 || lastError.isNotEmpty()
-                val intentInfo = callKernel(
-                    "classifyIntent",
-                    JSONObject().put("config", activeConfig).put(
-                        "observation",
-                        JSONObject()
-                            .put("task", task)
-                            .put("step", step)
-                            .put("lastError", lastError)
-                            .put("forceDeviceMode", forceDevice),
-                    ),
-                )
-                val needsScreen = intentInfo.optBoolean("needsScreenContext", true)
-                val needVision = intentInfo.optBoolean("visionEnabled", false)
-                val isConvIntent = intentInfo.optString("intent") == "conversation" && !forceDevice
+                val stStatus = taskState.optString("execution_status")
+                if (stStatus == "COMPLETED" || stStatus == "FAILED" || stStatus == "CANCELLED") break
 
-                val obs = captureObservation(
+                val preObs = captureObservation(
                     task = task,
-                    step = step,
+                    step = taskState.optInt("current_step", step),
                     lastError = lastError,
-                    includeScreenTree = needsScreen,
-                    includeImage = needsScreen && needVision,
-                    isConversation = isConvIntent,
+                    includeScreenTree = true,
+                    includeImage = false,
+                    isConversation = false,
+                    taskState = taskState,
                 )
                 lastError = ""
-                val prepared = callKernel(
+                var prepared = callKernel(
                     "prepareStep",
-                    JSONObject().put("config", activeConfig).put("observation", obs),
+                    JSONObject().put("config", activeConfig).put("observation", preObs),
                 )
-                val isConversation = prepared.optBoolean("conversation", false)
+                if (prepared.optString("mode") == "guarded_error") {
+                    val reason = prepared.optString("reason", "Action blocked by execution guard")
+                    lastFailureReason = reason
+                    Log.w("Joyride", "Execution guard blocked: ${prepared.optString("code")} - $reason")
+                    owner.showBanner(reason.take(140))
+                    speak("Task stopped. $reason")
+                    break
+                }
+
+                // Capture compressed screenshot once ONLY if AI vision step requires visual context.
+                var activeObs = preObs
+                if (prepared.optString("mode") != "steps" && prepared.optBoolean("visionEnabled", false)) {
+                    val img = captureScreenBase64(captureSize.first, captureSize.second)
+                    if (img.isNotEmpty()) {
+                        activeObs = JSONObject(preObs.toString()).put("screenshotBase64", img)
+                        prepared = callKernel(
+                            "prepareStep",
+                            JSONObject().put("config", activeConfig).put("observation", activeObs),
+                        )
+                    }
+                }
+
                 var responseObj = when (prepared.getString("mode")) {
-                    "steps" -> prepared.getJSONObject("result")
+                    "steps" -> prepared.getJSONObject("result").also { res ->
+                        if (prepared.has("action")) res.put("_action", prepared.getJSONObject("action"))
+                        res.put("_alreadySatisfied", prepared.optBoolean("alreadySatisfied", false))
+                    }
                     "http" -> {
                         val pid = activeConfig.optString("providerId")
                         val shortName = ProviderConfig.spec(pid).shortName
-                        if (!isConversation) owner.showBanner("Thinking ($shortName · ${activeModelShort()})...")
-                        val req = prepared.getJSONObject("request")
-                        val rawBody = postHttpWithModelFallback(req, obs, isConversation)
+                        owner.showBanner("Thinking ($shortName · ${activeModelShort()})...")
+                        val rawBody = postHttpWithModelFallback(prepared.getJSONObject("request"), activeObs, false)
                         callKernel(
                             "processResponse",
                             JSONObject()
                                 .put("config", activeConfig)
                                 .put("rawPayload", rawBody)
-                                .put("observation", obs),
+                                .put("observation", activeObs),
                         )
                     }
                     "gemini_live" -> {
                         owner.showBanner("Connecting Gemini Live (${activeModelShort()})...")
-                        val rawLive = queryGeminiLiveWithFallback(prepared.getJSONObject("live"), obs)
+                        val rawLive = queryGeminiLiveWithFallback(prepared.getJSONObject("live"), activeObs)
                         callKernel(
                             "processResponse",
                             JSONObject()
                                 .put("config", activeConfig)
                                 .put("rawPayload", rawLive)
-                                .put("observation", obs),
+                                .put("observation", activeObs),
                         )
                     }
                     else -> error("Unsupported runner mode")
                 }
 
-                // Controlled 1-shot regeneration if the model emitted an invalid or missing-type action.
+                // Controlled 1-shot regeneration if the model emitted an invalid/missing-type/out-of-bounds action.
                 if (!responseObj.optBoolean("valid", true)) {
                     val code = responseObj.optString("errorCode", "INVALID_ACTION")
                     val errMsg = responseObj.optString("errorMessage", "Invalid action payload")
                     val payloadStruct = responseObj.optString("payloadSummary", "{}")
                     Log.w("Joyride", "Action validation failed ($code): $errMsg | struct=$payloadStruct")
-                    if (repairAttempts < MAX_ACTION_REPAIRS && !isConversation && !closed) {
+                    if (repairAttempts < MAX_ACTION_REPAIRS && !closed) {
                         repairAttempts++
                         owner.showBanner("Fixing AI action format...")
-                        val repairObs = JSONObject(obs.toString())
+                        val repairObs = JSONObject(activeObs.toString())
                             .put("lastError", responseObj.optString("repairInstruction", errMsg))
                             .put("forceDeviceMode", true)
                         val repairPrep = callKernel(
@@ -356,10 +405,7 @@ internal class MultiProviderSession(
                 }
 
                 if (!responseObj.optBoolean("valid", true)) {
-                    val code = responseObj.optString("errorCode", "INVALID_ACTION")
                     val errMsg = responseObj.optString("errorMessage", "Invalid action payload")
-                    val payloadStruct = responseObj.optString("payloadSummary", "{}")
-                    Log.w("Joyride", "Action regeneration failed ($code): $errMsg | struct=$payloadStruct")
                     error("$errMsg (regeneration rejected)")
                 }
                 repairAttempts = 0
@@ -379,27 +425,105 @@ internal class MultiProviderSession(
                 val say = responseObj.optString("say").trim()
                 val label = responseObj.optString("label").trim()
                 val steps = responseObj.optJSONArray("steps") ?: JSONArray()
+                val canonicalAction = responseObj.optJSONObject("_action")
+                    ?: responseObj.optJSONObject("action")
+                    ?: prepared.optJSONObject("action")
+                val alreadySatisfied = responseObj.optBoolean("_alreadySatisfied", false) ||
+                    responseObj.optBoolean("alreadySatisfied", false)
 
-                for (i in 0 until steps.length()) {
-                    if (closed || !currentCoroutineContext().isActive) break
-                    val err = runStep(steps.getJSONObject(i))
-                    if (err != null) {
-                        lastError = err
+                var lastOutcome: StepExecOutcome? = null
+                if (alreadySatisfied) {
+                    lastOutcome = StepExecOutcome(ok = true, alreadySatisfied = true, message = "Already verified")
+                } else {
+                    for (i in 0 until steps.length()) {
+                        if (closed || !currentCoroutineContext().isActive) break
+                        val stepJson = steps.getJSONObject(i)
+                        val outcome = runStep(stepJson)
+                        if (stepJson.optString("kind") !in setOf("announce", "wait")) {
+                            lastOutcome = outcome
+                        }
+                        if (!outcome.ok || outcome.ambiguousCandidates.isNotEmpty() || outcome.timedOut) {
+                            lastError = outcome.message
+                            break
+                        }
+                    }
+                }
+
+                if (canonicalAction != null && lastOutcome != null) {
+                    val afterObs = captureObservation(
+                        task = task,
+                        step = taskState.optInt("current_step", step),
+                        lastError = "",
+                        includeScreenTree = true,
+                        includeImage = false,
+                        isConversation = false,
+                    )
+                    val verifyPayload = JSONObject()
+                        .put("taskState", taskState)
+                        .put("action", canonicalAction)
+                        .put(
+                            "execOutcome",
+                            JSONObject()
+                                .put("ok", lastOutcome.ok)
+                                .put("timedOut", lastOutcome.timedOut)
+                                .put("committed", lastOutcome.committed)
+                                .put("confirmedDispatched", lastOutcome.confirmedDispatched)
+                                .put("alreadySatisfied", lastOutcome.alreadySatisfied)
+                                .put("launchedPackage", lastOutcome.launchedPackage)
+                                .put("launchedLabel", lastOutcome.launchedLabel)
+                                .put("ambiguousCandidates", JSONArray(lastOutcome.ambiguousCandidates))
+                                .put("message", lastOutcome.message)
+                                .put("aiDone", responseObj.optBoolean("done", false))
+                                .put("cancelled", closed),
+                        )
+                        .put("beforeObs", activeObs)
+                        .put("afterObs", afterObs)
+
+                    val verifiedRes = callKernel("verifyStep", verifyPayload)
+                    taskState = verifiedRes.getJSONObject("taskState")
+                    val vOutcome = verifiedRes.getJSONObject("outcome")
+                    val vStatus = vOutcome.optString("status")
+                    val verifiedOk = vOutcome.optBoolean("verified", false)
+                    val canRetry = vOutcome.optBoolean("canRetry", false)
+                    val reason = vOutcome.optString("reason")
+
+                    if (!verifiedOk) {
+                        if (vStatus == "FAILED" || !canRetry) {
+                            lastFailureReason = reason.ifEmpty { "Step verification failed" }
+                            owner.showBanner(lastFailureReason!!.take(140))
+                            speak(if (vOutcome.optBoolean("needsClarification")) reason else "Could not complete step: $reason")
+                            break
+                        }
+                        lastError = reason
+                        owner.showBanner("Retrying step (${taskState.optInt("retry_count")}/2)...")
+                        delay(180)
+                        continue
+                    }
+                    if (vOutcome.optBoolean("taskDone", false)) {
+                        if (say.isNotEmpty()) {
+                            lastSpokenLen = say.length
+                            owner.showBanner(say)
+                            speak(say)
+                        }
+                        break
+                    }
+                } else {
+                    if (lastError.isEmpty() && responseObj.optBoolean("done", false)) {
+                        if (say.isNotEmpty()) {
+                            lastSpokenLen = say.length
+                            owner.showBanner(say)
+                            speak(say)
+                        }
                         break
                     }
                 }
 
-                if (isConversation && say.isNotEmpty()) {
-                    appendConversationTurn("user", task)
-                    appendConversationTurn("assistant", say)
-                }
                 if (label.isNotEmpty()) history.add(label)
-                if (say.isNotEmpty()) {
+                if (say.isNotEmpty() && lastOutcome?.ok != false) {
                     lastSpokenLen = say.length
                     owner.showBanner(say)
                     speak(say)
                 }
-                if (responseObj.optBoolean("done", false) && lastError.isEmpty()) break
                 delay(120)
             }
         } catch (e: CancellationException) {
@@ -412,6 +536,31 @@ internal class MultiProviderSession(
             speak(spokenMsg)
         } finally {
             busy = false
+        }
+    }
+
+    private suspend fun runConversationTurn(task: String) {
+        val obs = captureObservation(
+            task = task,
+            step = 1,
+            lastError = "",
+            includeScreenTree = false,
+            includeImage = false,
+            isConversation = true,
+        )
+        val prep = callKernel("prepareStep", JSONObject().put("config", activeConfig).put("observation", obs))
+        val rawBody = postHttpWithModelFallback(prep.getJSONObject("request"), obs, isConversation = true)
+        val res = callKernel(
+            "processResponse",
+            JSONObject().put("config", activeConfig).put("rawPayload", rawBody).put("observation", obs),
+        )
+        val say = res.optString("say").trim()
+        if (say.isNotEmpty()) {
+            appendConversationTurn("user", task)
+            appendConversationTurn("assistant", say)
+            lastSpokenLen = say.length
+            owner.showBanner(say)
+            speak(say)
         }
     }
 
@@ -437,6 +586,7 @@ internal class MultiProviderSession(
         includeScreenTree: Boolean = true,
         includeImage: Boolean = true,
         isConversation: Boolean = false,
+        taskState: JSONObject? = null,
     ): JSONObject {
         val cw = captureSize.first
         val ch = captureSize.second
@@ -462,6 +612,7 @@ internal class MultiProviderSession(
             .put("conversation", isConversation)
             .put("conversationHistory", conversationHistoryJson())
             .put("history", JSONArray(history.takeLast(5)))
+            .apply { if (taskState != null) put("taskState", taskState) }
     }
 
     private suspend fun captureScreenBase64(targetW: Int, targetH: Int): String {
@@ -860,43 +1011,61 @@ internal class MultiProviderSession(
         ).toString()
     }
 
-    private suspend fun runStep(step: JSONObject): String? {
+    private suspend fun runStep(step: JSONObject): StepExecOutcome {
         val kind = step.getString("kind")
         return when (kind) {
             "announce" -> {
                 owner.showBanner(step.getString("text"))
-                null
+                StepExecOutcome(ok = true)
             }
             "wait" -> {
                 delay(step.optLong("ms", 350L))
-                null
+                StepExecOutcome(ok = true)
             }
             "open_app" -> {
-                val ok = openInstalledApp(step.getString("app"))
-                if (ok) { delay(350); null } else "App not found: ${step.getString("app")}"
+                val query = step.getString("app")
+                when (val launched = openInstalledApp(query)) {
+                    is LaunchOutcome.AlreadyForeground ->
+                        StepExecOutcome(ok = true, alreadySatisfied = true, launchedPackage = launched.pkg, launchedLabel = launched.label, message = "${launched.label} already open")
+                    is LaunchOutcome.Launched -> {
+                        if (launched.verified) {
+                            StepExecOutcome(ok = true, launchedPackage = launched.pkg, launchedLabel = launched.label, message = "Opened ${launched.label}")
+                        } else {
+                            StepExecOutcome(ok = false, timedOut = true, launchedPackage = launched.pkg, launchedLabel = launched.label, message = "${launched.label} timed out opening")
+                        }
+                    }
+                    is LaunchOutcome.Ambiguous ->
+                        StepExecOutcome(ok = false, ambiguousCandidates = launched.candidates, message = "Multiple apps match $query")
+                    is LaunchOutcome.NotFound ->
+                        StepExecOutcome(ok = false, message = "App not found: $query")
+                }
             }
             "ink", "ink_text", "clear_ink" -> {
                 val params = if (kind == "clear_ink") JSONObject().put("clear", true) else step
-                val ok = dispatchDirect("skydive_ink", params)
-                if (ok) null else "Ink skipped"
+                val res = dispatchDirect("skydive_ink", params)
+                if (res == true) StepExecOutcome(ok = true) else StepExecOutcome(ok = false, timedOut = res == null, message = "Ink skipped")
             }
             "click" -> {
-                val ok = dispatchDirect(
+                val res = dispatchDirect(
                     "click",
                     JSONObject()
                         .put("x", step.getInt("x"))
                         .put("y", step.getInt("y"))
                         .put("mouse_button", if (step.optString("button") == "right") "right" else "left"),
                 )
-                if (step.optInt("count", 1) == 2 && ok) {
+                if (step.optInt("count", 1) == 2 && res == true) {
                     delay(50)
                     dispatchDirect("click", JSONObject().put("x", step.getInt("x")).put("y", step.getInt("y")).put("mouse_button", "left"))
                 }
-                delay(70)
-                if (ok) null else "Click rejected"
+                delay(110)
+                when (res) {
+                    true -> StepExecOutcome(ok = true, confirmedDispatched = true)
+                    null -> StepExecOutcome(ok = false, timedOut = true, message = "Click timed out")
+                    else -> StepExecOutcome(ok = false, message = "Click rejected")
+                }
             }
             "drag" -> {
-                val ok = dispatchDirect(
+                val res = dispatchDirect(
                     "drag",
                     JSONObject()
                         .put("from_x", step.getInt("from_x"))
@@ -904,8 +1073,8 @@ internal class MultiProviderSession(
                         .put("to_x", step.getInt("to_x"))
                         .put("to_y", step.getInt("to_y")),
                 )
-                delay(100)
-                if (ok) null else "Drag failed"
+                delay(120)
+                StepExecOutcome(ok = res == true, timedOut = res == null, message = if (res == true) "" else "Drag failed")
             }
             "scroll" -> {
                 val dx = step.optInt("dx", 0)
@@ -916,62 +1085,97 @@ internal class MultiProviderSession(
                 val sy = (ch / 2).coerceIn(10, ch - 10)
                 val toY = (sy - dy).coerceIn(10, ch - 10)
                 val toX = (sx - dx).coerceIn(10, cw - 10)
-                val ok = dispatchDirect(
+                val res = dispatchDirect(
                     "drag",
                     JSONObject().put("from_x", sx).put("from_y", sy).put("to_x", toX).put("to_y", toY),
                 )
-                delay(100)
-                if (ok) null else "Scroll failed"
+                delay(120)
+                StepExecOutcome(ok = res == true, timedOut = res == null, message = if (res == true) "" else "Scroll failed")
             }
             "type_text" -> {
-                val ok = dispatchDirect("type_text", JSONObject().put("text", step.getString("text")))
-                delay(80)
-                if (ok) null else "No editable text field focused"
+                val res = dispatchDirect("type_text", JSONObject().put("text", step.getString("text")))
+                delay(140)
+                when (res) {
+                    true -> StepExecOutcome(ok = true, committed = true)
+                    null -> StepExecOutcome(ok = false, timedOut = true, message = "Typing timed out")
+                    else -> StepExecOutcome(ok = false, message = "No editable text field focused")
+                }
             }
             "press_key" -> {
                 val k = step.getString("key").lowercase()
-                val ok = when (k) {
+                val res: Boolean? = when (k) {
                     "home" -> withContext(Dispatchers.Main) { ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) }
                     "recents" -> withContext(Dispatchers.Main) { ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS) }
                     else -> dispatchDirect("press_key", JSONObject().put("key", k))
                 }
-                delay(100)
-                if (ok) null else "Key press failed ($k)"
+                delay(120)
+                StepExecOutcome(ok = res == true, timedOut = res == null, confirmedDispatched = res == true, message = if (res == true) "" else "Key press failed ($k)")
             }
-            else -> null
+            else -> StepExecOutcome(ok = false, message = "Unsupported step: $kind")
         }
     }
 
-    private suspend fun dispatchDirect(method: String, params: JSONObject): Boolean =
-        suspendCancellableCoroutine { cont ->
-            main.post {
-                if (closed) {
-                    if (cont.isActive) cont.resume(false)
-                    return@post
-                }
-                owner.dispatchUnchecked(method, params) { ok ->
-                    if (cont.isActive) cont.resume(ok)
+    private suspend fun dispatchDirect(method: String, params: JSONObject): Boolean? =
+        withTimeoutOrNull(2_500L) {
+            suspendCancellableCoroutine { cont ->
+                main.post {
+                    if (closed) {
+                        if (cont.isActive) cont.resume(false)
+                        return@post
+                    }
+                    owner.dispatchUnchecked(method, params) { ok ->
+                        if (cont.isActive) cont.resume(ok)
+                    }
                 }
             }
         }
 
-    private fun openInstalledApp(query: String): Boolean {
+    private suspend fun currentForegroundPackage(): String = withContext(Dispatchers.Main) {
+        ax.windows.firstOrNull { it.isFocused }?.root?.packageName?.toString().orEmpty()
+    }
+
+    private suspend fun waitForForegroundPackage(expectedPkg: String, timeoutMs: Long = 4_500L): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!closed && System.currentTimeMillis() < deadline) {
+            if (currentForegroundPackage() == expectedPkg) return true
+            delay(100)
+        }
+        return currentForegroundPackage() == expectedPkg
+    }
+
+    private suspend fun openInstalledApp(query: String): LaunchOutcome {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) return false
+        if (q.isEmpty()) return LaunchOutcome.NotFound(query)
         val pm = owner.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = pm.queryIntentActivities(intent, 0)
-        val best = apps.firstOrNull {
-            it.loadLabel(pm).toString().equals(q, ignoreCase = true)
-        } ?: apps.firstOrNull {
-            val label = it.loadLabel(pm).toString().lowercase()
-            val pkg = it.activityInfo.packageName.lowercase()
-            label.contains(q) || pkg.endsWith(".$q") || pkg.contains(q)
-        } ?: return false
-        val launch = pm.getLaunchIntentForPackage(best.activityInfo.packageName) ?: return false
+            .filter { it.activityInfo.packageName != owner.packageName }
+
+        val candidates = apps.map { it.loadLabel(pm).toString() to it.activityInfo.packageName }
+            .distinctBy { it.second }
+
+        val exact = candidates.filter { it.first.equals(q, ignoreCase = true) || it.second.equals(q, ignoreCase = true) }
+        val wordRe = Regex("\\b${Regex.escape(q)}\\b", RegexOption.IGNORE_CASE)
+        val wordMatches = if (exact.isNotEmpty()) exact else candidates.filter {
+            wordRe.containsMatchIn(it.first) || it.second.lowercase().endsWith(".$q")
+        }
+        val fuzzyMatches = if (wordMatches.isNotEmpty()) wordMatches else candidates.filter {
+            it.first.lowercase().contains(q) || it.second.lowercase().contains(q)
+        }
+
+        if (fuzzyMatches.isEmpty()) return LaunchOutcome.NotFound(query)
+        if (fuzzyMatches.size > 1) {
+            return LaunchOutcome.Ambiguous(query, fuzzyMatches.map { it.first }.take(4))
+        }
+        val (label, pkg) = fuzzyMatches.first()
+        if (currentForegroundPackage() == pkg) {
+            return LaunchOutcome.AlreadyForeground(label, pkg)
+        }
+        val launch = pm.getLaunchIntentForPackage(pkg) ?: return LaunchOutcome.NotFound(query)
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         owner.startActivity(launch)
-        return true
+        val verified = waitForForegroundPackage(pkg, 4_500L)
+        return LaunchOutcome.Launched(label, pkg, verified)
     }
 
     private fun speak(text: String) {

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { kernelClassifyIntent, kernelListProviders, kernelPrepareStep, kernelProcessResponse } from '../kernel/runtime/skydive/multi_host.mjs';
+import { TASK_STATUS, createTaskState, guardActionExecution, kernelClassifyIntent, kernelListProviders, kernelPrepareStep, kernelProcessResponse, parseOrderedTaskSteps, verifyStepOutcome } from '../kernel/runtime/skydive/multi_host.mjs';
 import { safetyAssessAction, safetyAssessPlan } from '../kernel/runtime/skydive/safety.mjs';
 import { PROVIDER_CATALOG, extractStreamDelta, providerSupportsVision, summarizePayloadStructure, validatePlanActions } from '../kernel/runtime/skydive/providers.mjs';
 
@@ -306,4 +306,153 @@ test('Canonical schema rejects missing action type and unknown actions safely wi
   );
   assert.equal(zeroActionReply.valid, true);
   assert.equal(zeroActionReply.done, true);
+});
+
+test('Task orchestration A-G: state machine, guards, strict order, bounded retries, slow open, timeout & failed verification', () => {
+  const launcherObs = {
+    step: 1, screenWidth: 540, screenHeight: 1200,
+    foregroundPackage: 'com.android.launcher',
+    elements: [{ id: 1, role: 'Button', label: 'ChatGPT', x: 200, y: 300, clickable: true }],
+  };
+  const chatGptEmptyObs = {
+    step: 2, screenWidth: 540, screenHeight: 1200,
+    foregroundPackage: 'com.openai.chatgpt',
+    elements: [
+      { id: 10, role: 'EditText', label: 'Message', text: '', x: 240, y: 1050, editable: true, focused: true },
+      { id: 11, role: 'ImageButton', label: 'Send', x: 490, y: 1050, clickable: true },
+    ],
+  };
+  const chatGptTypedObs = {
+    step: 3, screenWidth: 540, screenHeight: 1200,
+    foregroundPackage: 'com.openai.chatgpt',
+    elements: [
+      { id: 10, role: 'EditText', label: 'Message', text: 'hello', x: 240, y: 1050, editable: true, focused: true },
+      { id: 11, role: 'ImageButton', label: 'Send', x: 490, y: 1050, clickable: true },
+    ],
+  };
+  const chatGptSentObs = {
+    step: 3, screenWidth: 540, screenHeight: 1200,
+    foregroundPackage: 'com.openai.chatgpt',
+    elements: [
+      { id: 10, role: 'EditText', label: 'Message', text: '', x: 240, y: 1050, editable: true, focused: true },
+      { id: 11, role: 'ImageButton', label: 'Send', x: 490, y: 1050, clickable: true },
+    ],
+  };
+
+  // A. Open ChatGPT only (strips "only", stops immediately on COMPLETED, refuses duplicate & unrelated apps).
+  const stateA = createTaskState('Open ChatGPT only', 'tsk_A');
+  assert.equal(stateA.total_steps, 1);
+  assert.equal(stateA.target_app, 'ChatGPT');
+  assert.equal(stateA.execution_status, TASK_STATUS.PENDING);
+  const prepA = kernelPrepareStep({ providerId: 'gemini' }, { ...launcherObs, taskState: stateA });
+  assert.equal(prepA.mode, 'steps');
+  assert.equal(prepA.result.steps[1].app, 'ChatGPT');
+  assert.equal(stateA.execution_status, TASK_STATUS.RUNNING);
+  const verA = verifyStepOutcome(stateA, prepA.action, { ok: true, launchedPackage: 'com.openai.chatgpt' }, launcherObs, chatGptEmptyObs);
+  assert.equal(verA.verified, true);
+  assert.equal(verA.taskDone, true);
+  assert.equal(stateA.execution_status, TASK_STATUS.COMPLETED);
+  // Cannot re-execute completed step or task.
+  assert.equal(guardActionExecution(stateA, { type: 'open_app', app: 'ChatGPT' }, chatGptEmptyObs).allowed, false);
+
+  // B. Open ChatGPT and type "hello" (strictly 2 steps, never skips or reopens ChatGPT).
+  const stateB = createTaskState('Open ChatGPT and type "hello"', 'tsk_B');
+  assert.equal(stateB.total_steps, 2);
+  const pB1 = kernelPrepareStep({ providerId: 'gemini' }, { ...launcherObs, taskState: stateB });
+  verifyStepOutcome(stateB, pB1.action, { ok: true, launchedPackage: 'com.openai.chatgpt' }, launcherObs, chatGptEmptyObs);
+  assert.equal(stateB.current_step, 2);
+  // Unrelated app blocked by task boundary!
+  const badSwitch = guardActionExecution(stateB, { type: 'open_app', app: 'Chrome' }, chatGptEmptyObs);
+  assert.equal(badSwitch.allowed, false);
+  assert.equal(badSwitch.code, 'BOUNDARY_VIOLATION');
+  const pB2 = kernelPrepareStep({ providerId: 'gemini' }, { ...chatGptEmptyObs, taskState: stateB });
+  const typedStep = pB2.result.steps.find(s => s.kind === 'type_text');
+  assert.ok(typedStep);
+  assert.equal(typedStep.text, 'hello');
+  const verB2 = verifyStepOutcome(stateB, pB2.action, { ok: true, committed: true }, chatGptEmptyObs, chatGptTypedObs);
+  assert.equal(verB2.verified, true);
+  assert.equal(verB2.taskDone, true);
+  assert.equal(stateB.execution_status, TASK_STATUS.COMPLETED);
+
+  // C. 1. Open ChatGPT. 2. Type "hello". 3. Press Send. (strict 1->2->3 order).
+  const parsedC = parseOrderedTaskSteps('1. Open ChatGPT.\n2. Type "hello".\n3. Press Send.');
+  assert.deepEqual(parsedC.map(s => s.kind), ['open_app', 'type_text', 'send']);
+  const stateC = createTaskState('1. Open ChatGPT. 2. Type "hello". 3. Press Send.', 'tsk_C');
+  assert.equal(stateC.total_steps, 3);
+  // Out-of-order type BEFORE open finishes is rejected cleanly.
+  assert.equal(guardActionExecution(stateC, { type: 'type', text: 'hello' }, launcherObs).allowed, false);
+  const pC1 = kernelPrepareStep({ providerId: 'gemini', confirmations: false }, { ...launcherObs, taskState: stateC });
+  verifyStepOutcome(stateC, pC1.action, { ok: true, launchedPackage: 'com.openai.chatgpt' }, launcherObs, chatGptEmptyObs);
+  const pC2 = kernelPrepareStep({ providerId: 'gemini', confirmations: false }, { ...chatGptEmptyObs, taskState: stateC });
+  verifyStepOutcome(stateC, pC2.action, { ok: true, committed: true }, chatGptEmptyObs, chatGptTypedObs);
+  const pC3 = kernelPrepareStep({ providerId: 'gemini', confirmations: false }, { ...chatGptTypedObs, taskState: stateC });
+  assert.ok(pC3.result.steps.some(s => s.kind === 'click'));
+  const verC3 = verifyStepOutcome(stateC, pC3.action, { ok: true, confirmedDispatched: true }, chatGptTypedObs, chatGptSentObs);
+  assert.equal(verC3.verified, true);
+  assert.equal(verC3.taskDone, true);
+  assert.equal(stateC.execution_status, TASK_STATUS.COMPLETED);
+  assert.equal(stateC.executed_action_ids.length, 3);
+
+  // D. Repeat the same task twice (2nd task skips reopening already-open ChatGPT cleanly even at step 1).
+  const stateD2 = createTaskState('Open ChatGPT', 'tsk_D2');
+  const pD2 = kernelPrepareStep({ providerId: 'gemini' }, { ...chatGptEmptyObs, step: 1, task: 'Open ChatGPT', taskState: stateD2 });
+  assert.equal(pD2.guarded, true);
+  assert.equal(pD2.alreadySatisfied, true);
+  const verD2 = verifyStepOutcome(stateD2, pD2.action, { ok: true, alreadySatisfied: true }, chatGptEmptyObs, chatGptEmptyObs);
+  assert.equal(verD2.taskDone, true);
+  assert.equal(stateD2.execution_status, TASK_STATUS.COMPLETED);
+
+  // E. Simulate slow app opening: app not yet foreground after 1st check -> retries bounded (<=2), then opens on retry 1 cleanly!
+  const stateE = createTaskState('Open ChatGPT and type "hello"', 'tsk_E');
+  const pE1 = kernelPrepareStep({ providerId: 'gemini' }, { ...launcherObs, taskState: stateE });
+  const slowMiss = verifyStepOutcome(stateE, pE1.action, { ok: false, timedOut: true, launchedPackage: 'com.openai.chatgpt', message: 'ChatGPT timed out opening' }, launcherObs, launcherObs);
+  assert.equal(slowMiss.verified, false);
+  assert.equal(slowMiss.canRetry, true);
+  assert.equal(stateE.retry_count, 1);
+  assert.equal(stateE.current_step, 1); // Stays cleanly on step 1, NEVER jumps to typing on launcher!
+  const pE1Retry = kernelPrepareStep({ providerId: 'gemini' }, { ...launcherObs, taskState: stateE });
+  const slowHit = verifyStepOutcome(stateE, pE1Retry.action, { ok: true, launchedPackage: 'com.openai.chatgpt' }, launcherObs, chatGptEmptyObs);
+  assert.equal(slowHit.verified, true);
+  assert.equal(stateE.current_step, 2);
+
+  // F. Action timeout simulation: Send timeout NEVER retries blindly; non-send bounded max 2 retries -> FAILED.
+  const stateF = createTaskState('1. Open ChatGPT. 2. Type "hello". 3. Press Send.', 'tsk_F');
+  const pf1 = kernelPrepareStep({ providerId: 'gemini', confirmations: false }, { ...launcherObs, taskState: stateF });
+  verifyStepOutcome(stateF, pf1.action, { ok: true, launchedPackage: 'com.openai.chatgpt' }, launcherObs, chatGptEmptyObs);
+  const pf2 = kernelPrepareStep({ providerId: 'gemini', confirmations: false }, { ...chatGptEmptyObs, taskState: stateF });
+  verifyStepOutcome(stateF, pf2.action, { ok: true, committed: true }, chatGptEmptyObs, chatGptTypedObs);
+  const pf3 = kernelPrepareStep({ providerId: 'gemini', confirmations: false }, { ...chatGptTypedObs, taskState: stateF });
+  const sendTimeout = verifyStepOutcome(stateF, pf3.action, { ok: false, timedOut: true, message: 'Click timed out' }, chatGptTypedObs, chatGptTypedObs);
+  assert.equal(sendTimeout.verified, false);
+  assert.equal(sendTimeout.canRetry, false);
+  assert.equal(stateF.execution_status, TASK_STATUS.FAILED);
+
+  // G. Failed UI verification (text missing from visible editable box) retries at most 2 times then stops FAILED.
+  const stateG = createTaskState('Open ChatGPT and type "hello"', 'tsk_G');
+  const pg1 = kernelPrepareStep({ providerId: 'gemini' }, { ...launcherObs, taskState: stateG });
+  verifyStepOutcome(stateG, pg1.action, { ok: true, launchedPackage: 'com.openai.chatgpt' }, launcherObs, chatGptEmptyObs);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const pg2 = kernelPrepareStep({ providerId: 'gemini' }, { ...chatGptEmptyObs, taskState: stateG });
+    const verG = verifyStepOutcome(stateG, pg2.action, { ok: true, committed: true }, chatGptEmptyObs, chatGptEmptyObs);
+    if (attempt < 2) {
+      assert.equal(verG.canRetry, true);
+      assert.equal(stateG.retry_count, attempt + 1);
+    } else {
+      assert.equal(verG.verified, false);
+      assert.equal(verG.canRetry, false);
+      assert.equal(stateG.execution_status, TASK_STATUS.FAILED);
+    }
+  }
+  // Wrong app opened instead of ChatGPT fails verification cleanly without switching task target.
+  const stateWrong = createTaskState('Open ChatGPT', 'tsk_G_wrong');
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const pw = kernelPrepareStep({ providerId: 'gemini' }, { ...launcherObs, taskState: stateWrong });
+    const vw = verifyStepOutcome(stateWrong, pw.action, { ok: true, launchedPackage: 'com.wrong.app' }, launcherObs, { foregroundPackage: 'com.wrong.app', elements: [] });
+    if (attempt < 2) {
+      assert.equal(vw.canRetry, true);
+    } else {
+      assert.equal(vw.verified, false);
+      assert.equal(stateWrong.execution_status, TASK_STATUS.FAILED);
+    }
+  }
 });

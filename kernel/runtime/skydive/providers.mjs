@@ -764,7 +764,7 @@ export function tryInstantFastPlan(instruction, observation = {}) {
 
   const openMatch = /^(?:open|launch|start)\s+(.+)$/i.exec(raw) || /^(.+?)\s+(?:kholo|chalao|open)$/i.exec(raw);
   if (openMatch && !MULTI_STEP_HINTS.test(openMatch[1])) {
-    const app = openMatch[1].trim().replace(/^["']|["']$/g, '').replace(/\s+app$/i, '');
+    const app = openMatch[1].trim().replace(/^["']|["']$/g, '').replace(/\s+(?:app|only|please|now)$/gi, '');
     if (app && app.split(/\s+/).length <= 3) {
       return {
         label: `Opening ${app}`,
