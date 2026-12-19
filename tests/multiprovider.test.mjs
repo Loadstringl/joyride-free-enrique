@@ -31,14 +31,14 @@ test('all major free/BYOK providers are registered cleanly', () => {
   }
   assert.equal(PROVIDER_CATALOG.ollama.requiresKey, false);
   assert.equal(PROVIDER_CATALOG.offline_demo.requiresKey, false);
-  assert.equal(PROVIDER_CATALOG.gemini.defaultModel, 'gemini-3.8-flash');
+  assert.equal(PROVIDER_CATALOG.gemini.defaultModel, 'gemini-3.5-flash-lite');
   assert.equal(PROVIDER_CATALOG.openrouter.defaultModel, 'openrouter/free');
 });
 
 test('Gemini Free API request encodes inlineData image and x-goog-api-key header', () => {
   const out = kernelPrepareStep({ providerId: 'gemini', apiKey: 'AIza-test' }, obs);
   assert.equal(out.mode, 'http');
-  assert.ok(out.request.url.includes('gemini-3.8-flash:generateContent'));
+  assert.ok(out.request.url.includes('gemini-3.5-flash-lite:generateContent'));
   const prefixed = kernelPrepareStep({ providerId: 'gemini', apiKey: 'AIza-test', model: 'models/gemini-flash-latest' }, obs);
   assert.ok(prefixed.request.url.includes('gemini-flash-latest:generateContent'));
   assert.ok(!prefixed.request.url.includes('models/models'));
@@ -46,7 +46,7 @@ test('Gemini Free API request encodes inlineData image and x-goog-api-key header
   const parts = out.request.body.contents[0].parts;
   assert.equal(parts[0].inlineData.mimeType, 'image/jpeg');
   assert.equal(parts[0].inlineData.data, '/9j/fakebase64');
-  assert.ok(parts[1].text.includes('#1 [Button] "Settings"'));
+  assert.ok(parts[1].text.includes('#1[Button]"Settings"'));
   assert.deepEqual(out.request.body.generationConfig.thinkingConfig, { thinkingLevel: 'MINIMAL' });
   assert.equal(out.request.body.generationConfig.maxOutputTokens, 2048);
 
@@ -69,7 +69,16 @@ test('DeepSeek automatically switches to AX-tree text mode with zero image_url b
   assert.equal(out.visionEnabled, false);
   assert.equal(out.request.url, 'https://api.deepseek.com/chat/completions');
   assert.equal(typeof out.request.body.messages[1].content, 'string');
-  assert.ok(out.request.body.messages[1].content.includes('#3 [Button] "Send Payment"'));
+  assert.ok(out.request.body.messages[1].content.includes('#3[Button]"Send Payment"'));
+});
+
+test('Instant fast path handles single-step open/back/scroll locally while routing multi-step to AI', () => {
+  const instantOpen = kernelPrepareStep({ providerId: 'gemini', apiKey: 'AIza-test' }, { ...obs, task: 'open YouTube' });
+  assert.equal(instantOpen.mode, 'steps');
+  assert.deepEqual(instantOpen.result.steps[1], { kind: 'open_app', app: 'YouTube' });
+
+  const multiStep = kernelPrepareStep({ providerId: 'gemini', apiKey: 'AIza-test' }, { ...obs, task: 'open YouTube and play lo-fi' });
+  assert.equal(multiStep.mode, 'http');
 });
 
 test('OpenRouter free reasoning models automatically strip images while vision free models keep images', () => {

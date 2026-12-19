@@ -1,5 +1,5 @@
 import { safetyAssessPlan } from './safety.mjs';
-import { PROVIDER_CATALOG, buildGeminiLiveSetup, buildProviderRequest, offlinePlan, parseProviderResponse, planToAndroidSteps, providerMeta, providerSupportsVision } from './providers.mjs';
+import { PROVIDER_CATALOG, buildGeminiLiveSetup, buildProviderRequest, offlinePlan, parseProviderResponse, planToAndroidSteps, providerMeta, providerSupportsVision, tryInstantFastPlan } from './providers.mjs';
 
 export function kernelListProviders() {
   return Object.values(PROVIDER_CATALOG).map(p => ({
@@ -32,6 +32,24 @@ export function kernelPrepareStep(config, observation) {
         label: plan.label,
       },
     };
+  }
+  if (observation?.step === 1 && !observation?.lastError && config?.fastPath !== false) {
+    const fast = tryInstantFastPlan(observation?.task || '', observation);
+    if (fast) {
+      const safety = safetyAssessPlan(fast.actions, {
+        elements: observation?.elements || [],
+        foregroundPackage: observation?.foregroundPackage || '',
+        confirmations: config?.confirmations !== false,
+      });
+      return {
+        mode: 'steps',
+        result: {
+          ...planToAndroidSteps(fast, observation, safety),
+          thought: '',
+          label: fast.label,
+        },
+      };
+    }
   }
   if (meta.kind === 'gemini_live') {
     return {

@@ -38,16 +38,16 @@ internal class ProviderConfig(context: Context) {
                 id = "gemini",
                 title = "Google Gemini (Free API Tier)",
                 shortName = "Gemini",
-                defaultModel = "gemini-3.8-flash",
+                defaultModel = "gemini-3.5-flash-lite",
                 baseUrl = "https://generativelanguage.googleapis.com/v1beta",
                 requiresKey = true,
                 supportsVision = true,
                 presets = listOf(
-                    "gemini-3.8-flash",
+                    "gemini-3.5-flash-lite",
                     "gemini-flash-latest",
                     "gemini-3.6-flash",
-                    "gemini-3.5-flash-lite",
                     "gemini-2.5-flash-lite",
+                    "gemini-3.8-flash",
                 ),
                 keyHint = "Free AI Studio key from aistudio.google.com",
             ),
@@ -283,14 +283,13 @@ internal class ProviderConfig(context: Context) {
                         }
                         var score = 0
                         if (lower.contains("flash")) score += 100
-                        if (lower.contains("gemini-4")) score += 80
-                        else if (lower.contains("gemini-3.8")) score += 70
-                        else if (lower.contains("gemini-flash-latest")) score += 65
-                        else if (lower.contains("gemini-3.6")) score += 60
-                        else if (lower.contains("gemini-3.5")) score += 50
-                        else if (lower.contains("gemini-3")) score += 45
-                        else if (lower.contains("gemini-2.5-flash-lite")) score += 25
-                        if (lower.contains("lite")) score -= 5
+                        if (lower.contains("gemini-3.5-flash-lite")) score += 85
+                        else if (lower.contains("gemini-flash-latest")) score += 80
+                        else if (lower.contains("gemini-3.6")) score += 75
+                        else if (lower.contains("gemini-4")) score += 70
+                        else if (lower.contains("gemini-2.5-flash-lite")) score += 62
+                        else if (lower.contains("gemini-3.8")) score += 55
+                        else if (lower.contains("gemini-3")) score += 50
                         if (lower.contains("pro") && !lower.contains("flash")) score += 20
                         if (lower.contains("exp") || lower.contains("preview")) score -= 4
                         val idOut = if (providerId == "gemini_live") fullName else fullName.removePrefix("models/")
@@ -396,8 +395,13 @@ internal class ProviderConfig(context: Context) {
     fun model(providerId: String = activeSpec().id): String {
         val s = spec(providerId)
         val raw = store.getString("model_${s.id}", s.defaultModel)
-        val resolved = resolveModel(s.id, raw)
-        if (raw != null && raw.isNotBlank() && resolved != raw.trim() && resolved == s.defaultModel) {
+        var resolved = resolveModel(s.id, raw)
+        if (s.id == "gemini" && !store.getBoolean("migrated_fast_lite_v1", false)) {
+            if (resolved == "gemini-3.8-flash") {
+                resolved = s.defaultModel
+            }
+            store.edit().putBoolean("migrated_fast_lite_v1", true).putString("model_${s.id}", resolved).apply()
+        } else if (raw != null && raw.isNotBlank() && resolved != raw.trim() && resolved == s.defaultModel) {
             store.edit().putString("model_${s.id}", resolved).apply()
         }
         return resolved

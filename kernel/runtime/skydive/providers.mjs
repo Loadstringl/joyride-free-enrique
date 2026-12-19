@@ -10,14 +10,14 @@ export const PROVIDER_CATALOG = Object.freeze({
     kind: 'gemini',
     requiresKey: true,
     supportsVision: true,
-    defaultModel: 'gemini-3.8-flash',
+    defaultModel: 'gemini-3.5-flash-lite',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     presets: [
-      'gemini-3.8-flash',
+      'gemini-3.5-flash-lite',
       'gemini-flash-latest',
       'gemini-3.6-flash',
-      'gemini-3.5-flash-lite',
       'gemini-2.5-flash-lite',
+      'gemini-3.8-flash',
     ],
     keyHint: 'Free AI Studio key from aistudio.google.com',
   },
@@ -179,38 +179,26 @@ export function providerSupportsVision(config) {
 }
 
 export function providerFormatElements(elements = []) {
-  if (!Array.isArray(elements) || !elements.length) return '(no accessibility elements captured)';
-  return elements.slice(0, 80).map(e => {
+  if (!Array.isArray(elements) || !elements.length) return '(no UI elements)';
+  const useful = elements.filter(e => e.clickable || e.editable || e.scrollable || e.label || e.text || e.desc);
+  return useful.slice(0, 45).map(e => {
     const flags = [
-      e.clickable ? 'clickable' : '',
-      e.editable ? 'editable' : '',
-      e.scrollable ? 'scrollable' : '',
-      e.focused ? 'focused' : '',
-    ].filter(Boolean).join(',');
+      e.clickable ? 'C' : '',
+      e.editable ? 'E' : '',
+      e.scrollable ? 'S' : '',
+      e.focused ? 'F' : '',
+    ].filter(Boolean).join('');
     const name = JSON.stringify(e.label || e.text || e.desc || '');
-    return `#${e.id} [${e.role || 'view'}] ${name} (${e.x},${e.y} ${e.w}x${e.h})${flags ? ' ' + flags : ''}`;
+    return `#${e.id}[${e.role || 'V'}]${name}(${e.x},${e.y})${flags ? ' ' + flags : ''}`;
   }).join('\n');
 }
 
 export function providerSystemPrompt(screenWidth, screenHeight) {
   return [
-    'You are Joy, a fast Android phone assistant operating inside Joyride.',
-    `Screen image / pointer coordinates are in pixels: 0 <= x < ${screenWidth}, 0 <= y < ${screenHeight}.`,
-    'Reply ONLY with one valid JSON object using this schema:',
-    '{"label":"short HUD text","say":"optional short spoken reply","done":false,"actions":[...]}',
-    'Allowed action objects inside "actions" (keep batches short: 1-3 steps, wait for next screen after navigation):',
-    '- {"type":"tap_element","element":ID} (prefer this whenever element #ID is in the UI list!)',
-    '- {"type":"tap","x":X,"y":Y}',
-    '- {"type":"double_tap","x":X,"y":Y}',
-    '- {"type":"long_press","x":X,"y":Y}',
-    '- {"type":"type","text":"STRING"} (or {"type":"type_element","element":ID,"text":"STRING"})',
-    '- {"type":"swipe","from_x":X1,"from_y":Y1,"to_x":X2,"to_y":Y2}',
-    '- {"type":"scroll","dy":400,"dx":0} (positive dy scrolls down/forward, negative scrolls up)',
-    '- {"type":"key","key":"back"|"home"|"recents"|"enter"|"spotlight"}',
-    '- {"type":"open_app","app":"Chrome"} (opens installed Android app by name)',
-    '- {"type":"ink","points":["x1,y1","x2,y2"],"color":"blue"} or {"type":"ink_text","x":X,"y":Y,"text":"Label"} or {"type":"clear_ink"}',
-    '- {"type":"wait","ms":500}',
-    'Never guess password or OTP fields. Set "done":true once the user task is finished and include a brief "say" summary.',
+    `You are Joy, a super-fast Android assistant. Screen coords: 0<=x<${screenWidth}, 0<=y<${screenHeight}.`,
+    'Reply ONLY one compact JSON: {"label":"HUD","say":"short reply","done":false,"actions":[...]}',
+    'Actions: tap_element{element}, tap{x,y}, double_tap{x,y}, long_press{x,y}, type_element{element,text}, type{text}, swipe{from_x,from_y,to_x,to_y}, scroll{dy,dx}, key{key:back|home|recents|enter|spotlight}, open_app{app}, ink{xy,color}, ink_text{x,y,text}, clear_ink, wait{ms}.',
+    'Prefer tap_element/open_app. Never guess passwords/OTPs. Keep batches short (1-3 steps). Set done:true when finished.',
   ].join('\n');
 }
 
@@ -452,39 +440,32 @@ export function parseProviderResponse(providerId, rawPayload) {
   };
 }
 
-export function offlinePlan(instruction, observation = {}) {
+const MULTI_STEP_HINTS = /\b(?:and|then|aur|phir|after|search|send|write|type|message|msg|call|find|order|check|tell|read|download|install|enable|disable|karo|bhejo|likho|banao|dikhao|me|mein|pe|par|into)\b|\bplay\s+(?!store\b|games\b)|[.,;?!&]/i;
+
+export function tryInstantFastPlan(instruction, observation = {}) {
   const raw = String(instruction || '').trim();
+  if (!raw) return null;
   const low = raw.toLowerCase();
   const w = observation.screenWidth || 540;
   const h = observation.screenHeight || 1200;
   const elements = observation.elements || [];
 
-  if (!raw) {
-    return { label: 'Ready', say: 'Ask me to open an app, scroll, draw, or tap something.', done: true, actions: [] };
-  }
-  const openMatch = /^open\s+(.+)$/i.exec(raw);
-  if (openMatch) {
-    const app = openMatch[1].trim().replace(/^["']|["']$/g, '');
-    return {
-      label: `Opening ${app}`,
-      say: `Opening ${app}.`,
-      done: true,
-      actions: [{ type: 'open_app', app }],
-    };
-  }
-  if (/^(go\s+)?back$/.test(low)) {
+  if (/^(?:go\s+)?(?:back|piche)$/.test(low)) {
     return { label: 'Going back', say: '', done: true, actions: [{ type: 'key', key: 'back' }] };
   }
-  if (/^(go\s+)?home$/.test(low)) {
+  if (/^(?:go\s+)?home$/.test(low)) {
     return { label: 'Going home', say: '', done: true, actions: [{ type: 'key', key: 'home' }] };
   }
-  if (/^scroll\s+(down|up|left|right)/.test(low)) {
+  if (/^(?:show\s+)?recents?$/.test(low)) {
+    return { label: 'Recents', say: '', done: true, actions: [{ type: 'key', key: 'recents' }] };
+  }
+  if (/^scroll\s+(down|up|left|right)$/.test(low)) {
     const dir = low.split(/\s+/)[1];
     const dy = dir === 'down' ? 420 : dir === 'up' ? -420 : 0;
     const dx = dir === 'right' ? 220 : dir === 'left' ? -220 : 0;
     return { label: `Scrolling ${dir}`, say: '', done: true, actions: [{ type: 'scroll', dx, dy }] };
   }
-  if (/^(draw|circle|highlight)\b/.test(low)) {
+  if (/^(draw|circle|highlight)(?:\s+highlight)?$/.test(low)) {
     const cx = Math.floor(w / 2), cy = Math.floor(h / 2), r = Math.min(80, Math.floor(w / 5));
     const pts = [];
     for (let i = 0; i <= 16; i++) {
@@ -501,14 +482,28 @@ export function offlinePlan(instruction, observation = {}) {
       ],
     };
   }
-  if (/^clear(\s+ink)?$/.test(low)) {
+  if (/^clear(?:\s+ink)?$/.test(low)) {
     return { label: 'Cleared', say: '', done: true, actions: [{ type: 'clear_ink' }] };
   }
+
+  const openMatch = /^(?:open|launch|start)\s+(.+)$/i.exec(raw) || /^(.+?)\s+(?:kholo|chalao|open)$/i.exec(raw);
+  if (openMatch && !MULTI_STEP_HINTS.test(openMatch[1])) {
+    const app = openMatch[1].trim().replace(/^["']|["']$/g, '').replace(/\s+app$/i, '');
+    if (app && app.split(/\s+/).length <= 3) {
+      return {
+        label: `Opening ${app}`,
+        say: `Opening ${app}.`,
+        done: true,
+        actions: [{ type: 'open_app', app }],
+      };
+    }
+  }
+
   const tapMatch = /^(?:tap|click|press)\s+(.+)$/i.exec(raw);
-  if (tapMatch) {
+  if (tapMatch && !MULTI_STEP_HINTS.test(tapMatch[1])) {
     const query = tapMatch[1].trim().toLowerCase();
     const hit = elements.find(e =>
-      [e.label, e.text, e.desc].filter(Boolean).some(v => v.toLowerCase().includes(query))
+      [e.label, e.text, e.desc].filter(Boolean).some(v => v.toLowerCase() === query || v.toLowerCase().includes(query))
     );
     if (hit) {
       return {
@@ -519,7 +514,17 @@ export function offlinePlan(instruction, observation = {}) {
       };
     }
   }
-  return {
+  return null;
+}
+
+export function offlinePlan(instruction, observation = {}) {
+  const raw = String(instruction || '').trim();
+  const w = observation.screenWidth || 540;
+  const h = observation.screenHeight || 1200;
+  if (!raw) {
+    return { label: 'Ready', say: 'Ask me to open an app, scroll, draw, or tap something.', done: true, actions: [] };
+  }
+  return tryInstantFastPlan(raw, observation) || {
     label: 'Offline Demo',
     say: 'Offline Demo supports open, scroll, back, home, draw, clear, or connect Gemini/OpenRouter for full vision AI.',
     done: true,
@@ -602,7 +607,7 @@ export function planToAndroidSteps(plan, observation, safetyResult) {
       if (action.element != null) {
         const pt = resolveElementPoint(action, elements, frame);
         steps.push({ kind: 'click', x: pt.x, y: pt.y, button: 'left', count: 1 });
-        steps.push({ kind: 'wait', ms: 300 });
+        steps.push({ kind: 'wait', ms: 160 });
       }
       steps.push({ kind: 'type_text', text: String(action.text || '') });
     } else if (type === 'swipe' || type === 'drag') {

@@ -6,7 +6,7 @@ Built cleanly on top of MIT-licensed **Joyride** ([`fundotinc/joyride`](https://
 
 | Provider ID | Mode / Transport | Requirements |
 | :--- | :--- | :--- |
-| `gemini` | Google Gemini REST Vision + AX Tree (`gemini-3.8-flash` + auto-discovery) | Free Google AI Studio key |
+| `gemini` | Google Gemini REST Vision + AX Tree (`gemini-3.5-flash-lite` + 503/404 auto-failover) | Free Google AI Studio key |
 | `gemini_live` | Google Gemini Live Bidirectional WebSocket (`BidiGenerateContent`) | Google AI Studio key |
 | `openrouter` | OpenRouter Chat Completions (supports `:free` vision & reasoning models) | OpenRouter API key |
 | `claude` | Anthropic Claude Messages API (`claude-haiku-5-5`, `claude-sonnet-5-5`) | Anthropic API key |

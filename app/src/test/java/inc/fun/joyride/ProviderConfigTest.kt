@@ -24,8 +24,8 @@ class ProviderConfigTest {
     }
 
     @Test fun migratesRetiredModelsAndParsesLiveDiscovery() {
-        assertEquals("gemini-3.8-flash", ProviderConfig.resolveModel("gemini", "gemini-2.5-flash"))
-        assertEquals("gemini-3.8-flash", ProviderConfig.resolveModel("gemini", "models/gemini-2.5-flash"))
+        assertEquals("gemini-3.5-flash-lite", ProviderConfig.resolveModel("gemini", "gemini-2.5-flash"))
+        assertEquals("gemini-3.5-flash-lite", ProviderConfig.resolveModel("gemini", "models/gemini-2.5-flash"))
         assertEquals("gemini-flash-latest", ProviderConfig.resolveModel("gemini", "models/gemini-flash-latest"))
         assertEquals("openrouter/free", ProviderConfig.resolveModel("openrouter", "google/gemini-2.0-flash-exp:free"))
 
@@ -37,7 +37,7 @@ class ProviderConfigTest {
         ]}"""
         val discovered = ProviderConfig.parseDiscoveredModels("gemini", fakeGeminiModels)
         assertTrue(discovered.isNotEmpty())
-        assertEquals("gemini-3.8-flash", discovered.first())
+        assertEquals("gemini-3.5-flash-lite", discovered.first())
         assertFalse(discovered.contains("gemini-2.5-flash"))
         assertFalse(discovered.contains("embedding-001"))
     }

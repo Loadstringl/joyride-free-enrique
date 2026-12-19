@@ -54,6 +54,7 @@ internal class MultiProviderSession(
 
     private var js: QuickJs? = null
     private var lastCallJson: String? = null
+    private var cachedLiveModels: List<String>? = null
     private var liveSocket: GeminiLiveSocket? = null
     private var liveReady = false
     private var speech: SpeechRecognizer? = null
@@ -195,6 +196,8 @@ internal class MultiProviderSession(
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
         }
         runCatching { recognizer.startListening(intent) }.onFailure {
             owner.showBanner("Mic error — try again")
@@ -210,16 +213,27 @@ internal class MultiProviderSession(
         history.clear()
         var lastError = ""
         try {
-            if (initialTask.isNotEmpty()) delay(450)
+            if (initialTask.isNotEmpty()) delay(150)
             val maxSteps = if (activeConfig.optString("providerId") == "offline_demo") 1 else 12
             for (step in 1..maxSteps) {
                 if (closed || !currentCoroutineContext().isActive) break
-                val obs = captureObservation(task, step, lastError)
+                val needInitialImage = step > 1 || lastError.isNotEmpty()
+                var obs = captureObservation(task, step, lastError, includeImage = needInitialImage)
                 lastError = ""
-                val prepared = callKernel(
+                var prepared = callKernel(
                     "prepareStep",
                     JSONObject().put("config", activeConfig).put("observation", obs),
                 )
+                if (!needInitialImage && prepared.optString("mode") != "steps" && prepared.optBoolean("visionEnabled", false)) {
+                    val img = captureScreenBase64(captureSize.first, captureSize.second)
+                    if (img.isNotEmpty()) {
+                        obs.put("screenshotBase64", img)
+                        prepared = callKernel(
+                            "prepareStep",
+                            JSONObject().put("config", activeConfig).put("observation", obs),
+                        )
+                    }
+                }
                 val responseObj = when (prepared.getString("mode")) {
                     "steps" -> prepared.getJSONObject("result")
                     "http" -> {
@@ -280,7 +294,7 @@ internal class MultiProviderSession(
                     speak(say)
                 }
                 if (responseObj.optBoolean("done", false) && lastError.isEmpty()) break
-                delay(550)
+                delay(120)
             }
         } catch (e: CancellationException) {
             throw e
@@ -310,10 +324,13 @@ internal class MultiProviderSession(
         }
     }
 
-    private suspend fun captureObservation(task: String, step: Int, lastError: String): JSONObject {
+    private suspend fun captureObservation(task: String, step: Int, lastError: String, includeImage: Boolean = true): JSONObject {
         val cw = captureSize.first
         val ch = captureSize.second
-        val jpegB64 = captureScreenBase64(cw, ch)
+        val pid = activeConfig.optString("providerId")
+        val jpegB64 = if (includeImage && pid != "offline_demo" && pid != "deepseek") {
+            captureScreenBase64(cw, ch)
+        } else ""
         val (pkg, elements) = withContext(Dispatchers.Main) {
             val screen = owner.currentScreenBounds()
             AccessibilityTree.snapshot(ax, owner.packageName, screen, cw, ch)
@@ -331,10 +348,12 @@ internal class MultiProviderSession(
     }
 
     private suspend fun captureScreenBase64(targetW: Int, targetH: Int): String {
-        val (firstImg, firstErr) = withTimeoutOrNull(4_000L) { takeScreenshotOnce(targetW, targetH) } ?: ("" to null)
+        val imgW = (targetW / 2).coerceAtLeast(270)
+        val imgH = (targetH / 2).coerceAtLeast(480)
+        val (firstImg, firstErr) = withTimeoutOrNull(3_000L) { takeScreenshotOnce(imgW, imgH) } ?: ("" to null)
         if (firstErr == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT && !closed) {
-            delay(450)
-            return withTimeoutOrNull(4_000L) { takeScreenshotOnce(targetW, targetH).first }.orEmpty()
+            delay(360)
+            return withTimeoutOrNull(3_000L) { takeScreenshotOnce(imgW, imgH).first }.orEmpty()
         }
         return firstImg
     }
@@ -358,7 +377,7 @@ internal class MultiProviderSession(
                                         Bitmap.createScaledBitmap(soft, targetW, targetH, true)
                                     } else soft
                                     val baos = ByteArrayOutputStream()
-                                    scaled.compress(Bitmap.CompressFormat.JPEG, 60, baos)
+                                    scaled.compress(Bitmap.CompressFormat.JPEG, 45, baos)
                                     if (scaled !== soft) scaled.recycle()
                                     if (soft !== raw) soft.recycle()
                                     Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
@@ -379,20 +398,28 @@ internal class MultiProviderSession(
             )
         }
 
-    private fun isModelDeprecatedOrMissing(status: Int, body: String): Boolean {
-        if (status == 404 || status == 410) return true
+    private fun isModelDeprecatedOrOverloaded(status: Int, body: String): Boolean {
+        if (status in listOf(404, 410, 429, 500, 502, 503, 504)) return true
         if (status != 400) return false
         val l = body.lowercase()
-        return listOf("no longer available", "not found", "not supported", "deprecated", "does not exist", "unknown model")
+        return listOf("no longer available", "not found", "not supported", "deprecated", "does not exist", "unknown model", "high demand", "overloaded")
             .any { l.contains(it) }
     }
 
-    private suspend fun discoverCandidateModels(providerId: String): List<String> = withContext(Dispatchers.IO) {
+    private suspend fun discoverCandidateModels(providerId: String, allowNetwork: Boolean = false): List<String> = withContext(Dispatchers.IO) {
+        val presets = ProviderConfig.spec(providerId).presets
+        val untriedPresets = (presets + cachedLiveModels.orEmpty()).filter { m ->
+            m !in failedModels && m.removePrefix("models/") !in failedModels
+        }.distinct()
+        if (!allowNetwork && untriedPresets.isNotEmpty()) {
+            return@withContext untriedPresets.take(4)
+        }
         val base = activeConfig.optString("baseUrl")
         val key = activeConfig.optString("apiKey")
-        val live = runCatching { ProviderConfig.fetchLiveModels(providerId, base, key) }.getOrDefault(emptyList())
-        val fallback = ProviderConfig.spec(providerId).presets
-        (live + fallback).filter { m ->
+        val live = cachedLiveModels ?: runCatching { ProviderConfig.fetchLiveModels(providerId, base, key) }
+            .getOrDefault(emptyList())
+            .also { if (it.isNotEmpty()) cachedLiveModels = it }
+        (untriedPresets + live).filter { m ->
             m !in failedModels && m.removePrefix("models/") !in failedModels
         }.distinct().take(5)
     }
@@ -418,7 +445,7 @@ internal class MultiProviderSession(
             postHttpWithOptionalFieldRetry(initialReq)
         } catch (firstErr: Exception) {
             val shouldFallback = when (firstErr) {
-                is HttpStatusException -> isModelDeprecatedOrMissing(firstErr.status, firstErr.body)
+                is HttpStatusException -> isModelDeprecatedOrOverloaded(firstErr.status, firstErr.body)
                 is SocketTimeoutException -> true
                 else -> false
             }
@@ -429,9 +456,12 @@ internal class MultiProviderSession(
             failedModels += cur.removePrefix("models/")
 
             var lastErr: Exception = firstErr
-            for (candidate in discoverCandidateModels(pid)) {
+            val fastCandidates = discoverCandidateModels(pid, allowNetwork = false)
+            val allCandidates = fastCandidates.ifEmpty { discoverCandidateModels(pid, allowNetwork = true) }
+            for (candidate in allCandidates) {
                 if (closed) break
                 activeConfig.put("model", candidate)
+                owner.showBanner("Switching to ${candidate.substringAfterLast('/')}...")
                 val retryPrepared = callKernel(
                     "prepareStep",
                     JSONObject().put("config", activeConfig).put("observation", obs),
@@ -440,16 +470,39 @@ internal class MultiProviderSession(
                 try {
                     val body = postHttpWithOptionalFieldRetry(retryPrepared.getJSONObject("request"))
                     ProviderConfig(owner).setModel(pid, candidate)
-                    owner.showBanner("Switched to ${candidate.substringAfterLast('/')}")
                     return body
                 } catch (err: HttpStatusException) {
-                    if (!isModelDeprecatedOrMissing(err.status, err.body)) throw err
+                    if (!isModelDeprecatedOrOverloaded(err.status, err.body)) throw err
                     failedModels += candidate
                     failedModels += candidate.removePrefix("models/")
                     lastErr = err
                 } catch (err: SocketTimeoutException) {
                     failedModels += candidate
                     lastErr = err
+                }
+            }
+            // If all presets failed with 404/overloaded, try live model discovery once as last resort.
+            if (fastCandidates.isNotEmpty() && cachedLiveModels == null) {
+                for (candidate in discoverCandidateModels(pid, allowNetwork = true)) {
+                    if (closed) break
+                    activeConfig.put("model", candidate)
+                    val retryPrepared = callKernel(
+                        "prepareStep",
+                        JSONObject().put("config", activeConfig).put("observation", obs),
+                    )
+                    if (retryPrepared.optString("mode") != "http") continue
+                    try {
+                        val body = postHttpWithOptionalFieldRetry(retryPrepared.getJSONObject("request"))
+                        ProviderConfig(owner).setModel(pid, candidate)
+                        return body
+                    } catch (err: HttpStatusException) {
+                        if (!isModelDeprecatedOrOverloaded(err.status, err.body)) throw err
+                        failedModels += candidate
+                        lastErr = err
+                    } catch (err: SocketTimeoutException) {
+                        failedModels += candidate
+                        lastErr = err
+                    }
                 }
             }
             activeConfig.put("model", cur)
@@ -469,11 +522,9 @@ internal class MultiProviderSession(
     private suspend fun postHttpWithTransientRetry(req: JSONObject): String {
         return try {
             postHttp(req)
-        } catch (e: Exception) {
-            if ((e is SocketTimeoutException || e is EOFException) && !closed) {
-                delay(250)
-                postHttp(req)
-            } else throw e
+        } catch (e: EOFException) {
+            if (closed) throw e
+            postHttp(req, forceClose = true)
         }
     }
 
@@ -525,15 +576,15 @@ internal class MultiProviderSession(
         }
     }
 
-    private suspend fun postHttp(req: JSONObject): String = withContext(Dispatchers.IO) {
+    private suspend fun postHttp(req: JSONObject, forceClose: Boolean = false): String = withContext(Dispatchers.IO) {
         val url = URL(req.getString("url"))
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = req.optString("method", "POST")
-            connectTimeout = 25_000
-            readTimeout = 90_000
+            connectTimeout = 8_000
+            readTimeout = 14_000
             doOutput = true
             useCaches = false
-            setRequestProperty("Connection", "close")
+            if (forceClose) setRequestProperty("Connection", "close")
             val headers = req.optJSONObject("headers")
             if (headers != null) {
                 for (k in headers.keys()) setRequestProperty(k, headers.getString(k))
@@ -623,7 +674,7 @@ internal class MultiProviderSession(
             }
             "open_app" -> {
                 val ok = openInstalledApp(step.getString("app"))
-                if (ok) { delay(750); null } else "App not found: ${step.getString("app")}"
+                if (ok) { delay(350); null } else "App not found: ${step.getString("app")}"
             }
             "ink", "ink_text", "clear_ink" -> {
                 val params = if (kind == "clear_ink") JSONObject().put("clear", true) else step
@@ -639,10 +690,10 @@ internal class MultiProviderSession(
                         .put("mouse_button", if (step.optString("button") == "right") "right" else "left"),
                 )
                 if (step.optInt("count", 1) == 2 && ok) {
-                    delay(70)
+                    delay(50)
                     dispatchDirect("click", JSONObject().put("x", step.getInt("x")).put("y", step.getInt("y")).put("mouse_button", "left"))
                 }
-                delay(220)
+                delay(70)
                 if (ok) null else "Click rejected"
             }
             "drag" -> {
@@ -654,7 +705,7 @@ internal class MultiProviderSession(
                         .put("to_x", step.getInt("to_x"))
                         .put("to_y", step.getInt("to_y")),
                 )
-                delay(260)
+                delay(100)
                 if (ok) null else "Drag failed"
             }
             "scroll" -> {
@@ -670,12 +721,12 @@ internal class MultiProviderSession(
                     "drag",
                     JSONObject().put("from_x", sx).put("from_y", sy).put("to_x", toX).put("to_y", toY),
                 )
-                delay(260)
+                delay(100)
                 if (ok) null else "Scroll failed"
             }
             "type_text" -> {
                 val ok = dispatchDirect("type_text", JSONObject().put("text", step.getString("text")))
-                delay(180)
+                delay(80)
                 if (ok) null else "No editable text field focused"
             }
             "press_key" -> {
@@ -685,7 +736,7 @@ internal class MultiProviderSession(
                     "recents" -> withContext(Dispatchers.Main) { ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS) }
                     else -> dispatchDirect("press_key", JSONObject().put("key", k))
                 }
-                delay(220)
+                delay(100)
                 if (ok) null else "Key press failed ($k)"
             }
             else -> null
