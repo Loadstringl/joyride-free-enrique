@@ -5,7 +5,6 @@ import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.ColorSpace
 import android.os.Handler
 import android.os.Looper
 import android.os.Bundle
@@ -23,9 +22,13 @@ import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.IOException
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
@@ -58,6 +61,7 @@ internal class MultiProviderSession(
     private var activeJob: Job? = null
     @Volatile private var closed = false
     @Volatile private var busy = false
+    @Volatile private var lastFailureReason: String? = null
 
     fun start() {
         main.post {
@@ -129,8 +133,9 @@ internal class MultiProviderSession(
                 delay(450)
                 main.post { if (!closed) listenNextVoiceTurn() }
             } else if (!closed && initialTask.isNotEmpty()) {
-                delay(1200)
-                main.post { if (!closed) owner.end(null) }
+                val failure = lastFailureReason
+                delay(if (failure != null) 2500L else 1200L)
+                main.post { if (!closed) owner.end(failure) }
             }
         }
     }
@@ -196,11 +201,16 @@ internal class MultiProviderSession(
         }
     }
 
+    private fun activeModelShort(): String =
+        activeConfig.optString("model").ifBlank { "AI" }.substringAfterLast('/')
+
     private suspend fun executeGoal(task: String) {
         busy = true
+        lastFailureReason = null
         history.clear()
         var lastError = ""
         try {
+            if (initialTask.isNotEmpty()) delay(450)
             val maxSteps = if (activeConfig.optString("providerId") == "offline_demo") 1 else 12
             for (step in 1..maxSteps) {
                 if (closed || !currentCoroutineContext().isActive) break
@@ -213,6 +223,9 @@ internal class MultiProviderSession(
                 val responseObj = when (prepared.getString("mode")) {
                     "steps" -> prepared.getJSONObject("result")
                     "http" -> {
+                        val pid = activeConfig.optString("providerId")
+                        val shortName = ProviderConfig.spec(pid).shortName
+                        owner.showBanner("Thinking ($shortName · ${activeModelShort()})...")
                         val rawBody = postHttpWithModelFallback(prepared.getJSONObject("request"), obs)
                         callKernel(
                             "processResponse",
@@ -223,6 +236,7 @@ internal class MultiProviderSession(
                         )
                     }
                     "gemini_live" -> {
+                        owner.showBanner("Connecting Gemini Live (${activeModelShort()})...")
                         val rawLive = queryGeminiLiveWithFallback(prepared.getJSONObject("live"), obs)
                         callKernel(
                             "processResponse",
@@ -271,12 +285,28 @@ internal class MultiProviderSession(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val safeMsg = ProviderConfig(owner).redactSecrets(e.message ?: "Request failed")
-            Log.w("Joyride", "Step failed: ${e.javaClass.simpleName}: $safeMsg")
-            owner.showBanner(safeMsg.take(140))
-            speak("Something went wrong.")
+            val (bannerMsg, spokenMsg) = describeError(e)
+            lastFailureReason = bannerMsg
+            Log.w("Joyride", "Step failed: ${e.javaClass.simpleName}: $bannerMsg")
+            owner.showBanner(bannerMsg.take(140))
+            speak(spokenMsg)
         } finally {
             busy = false
+        }
+    }
+
+    private fun describeError(e: Exception): Pair<String, String> {
+        val raw = ProviderConfig(owner).redactSecrets(e.message ?: e.javaClass.simpleName)
+        return when {
+            e is SocketTimeoutException || raw.contains("timeout", ignoreCase = true) || raw.contains("timed out", ignoreCase = true) ->
+                "AI request timed out — check internet or try a faster model" to "AI server timed out."
+            e is UnknownHostException || e is ConnectException ->
+                "No internet connection — cannot reach AI server" to "No internet connection."
+            e is HttpStatusException && (e.status == 401 || e.status == 403) ->
+                "API key rejected (HTTP ${e.status}) — check your key in setup" to "API key rejected."
+            e is HttpStatusException && e.status == 429 ->
+                "Rate limit or free quota exceeded — wait a moment or switch model" to "Rate limit reached."
+            else -> raw.ifBlank { "Request failed" } to "Request failed. Check the banner on screen."
         }
     }
 
@@ -301,10 +331,10 @@ internal class MultiProviderSession(
     }
 
     private suspend fun captureScreenBase64(targetW: Int, targetH: Int): String {
-        val (firstImg, firstErr) = takeScreenshotOnce(targetW, targetH)
+        val (firstImg, firstErr) = withTimeoutOrNull(4_000L) { takeScreenshotOnce(targetW, targetH) } ?: ("" to null)
         if (firstErr == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT && !closed) {
             delay(450)
-            return takeScreenshotOnce(targetW, targetH).first
+            return withTimeoutOrNull(4_000L) { takeScreenshotOnce(targetW, targetH).first }.orEmpty()
         }
         return firstImg
     }
@@ -318,7 +348,7 @@ internal class MultiProviderSession(
                     override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
                         val b64 = try {
                             screenshot.hardwareBuffer.use { hw ->
-                                val raw = Bitmap.wrapHardwareBuffer(hw, screenshot.colorSpace ?: ColorSpace.get(ColorSpace.Named.SRGB))
+                                val raw = Bitmap.wrapHardwareBuffer(hw, screenshot.colorSpace)
                                     ?: return@use ""
                                 try {
                                     val soft = if (raw.config == Bitmap.Config.HARDWARE) {
@@ -328,7 +358,7 @@ internal class MultiProviderSession(
                                         Bitmap.createScaledBitmap(soft, targetW, targetH, true)
                                     } else soft
                                     val baos = ByteArrayOutputStream()
-                                    scaled.compress(Bitmap.CompressFormat.JPEG, 72, baos)
+                                    scaled.compress(Bitmap.CompressFormat.JPEG, 60, baos)
                                     if (scaled !== soft) scaled.recycle()
                                     if (soft !== raw) soft.recycle()
                                     Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
@@ -367,17 +397,38 @@ internal class MultiProviderSession(
         }.distinct().take(5)
     }
 
+    private fun stripRejectedOptionalFields(req: JSONObject, body: String): JSONObject? {
+        val lower = body.lowercase()
+        val copy = JSONObject(req.toString())
+        val reqBody = copy.optJSONObject("body") ?: return null
+        var changed = false
+        if (lower.contains("thinking") && reqBody.optJSONObject("generationConfig")?.has("thinkingConfig") == true) {
+            reqBody.getJSONObject("generationConfig").remove("thinkingConfig")
+            changed = true
+        }
+        if ((lower.contains("response_format") || lower.contains("json_object")) && reqBody.has("response_format")) {
+            reqBody.remove("response_format")
+            changed = true
+        }
+        return if (changed) copy else null
+    }
+
     private suspend fun postHttpWithModelFallback(initialReq: JSONObject, obs: JSONObject): String {
         return try {
-            postHttp(initialReq)
-        } catch (firstErr: HttpStatusException) {
-            if (!isModelDeprecatedOrMissing(firstErr.status, firstErr.body)) throw firstErr
+            postHttpWithOptionalFieldRetry(initialReq)
+        } catch (firstErr: Exception) {
+            val shouldFallback = when (firstErr) {
+                is HttpStatusException -> isModelDeprecatedOrMissing(firstErr.status, firstErr.body)
+                is SocketTimeoutException -> true
+                else -> false
+            }
+            if (!shouldFallback) throw firstErr
             val pid = activeConfig.optString("providerId")
             val cur = activeConfig.optString("model")
             failedModels += cur
             failedModels += cur.removePrefix("models/")
 
-            var lastErr: HttpStatusException = firstErr
+            var lastErr: Exception = firstErr
             for (candidate in discoverCandidateModels(pid)) {
                 if (closed) break
                 activeConfig.put("model", candidate)
@@ -387,7 +438,7 @@ internal class MultiProviderSession(
                 )
                 if (retryPrepared.optString("mode") != "http") continue
                 try {
-                    val body = postHttp(retryPrepared.getJSONObject("request"))
+                    val body = postHttpWithOptionalFieldRetry(retryPrepared.getJSONObject("request"))
                     ProviderConfig(owner).setModel(pid, candidate)
                     owner.showBanner("Switched to ${candidate.substringAfterLast('/')}")
                     return body
@@ -396,10 +447,33 @@ internal class MultiProviderSession(
                     failedModels += candidate
                     failedModels += candidate.removePrefix("models/")
                     lastErr = err
+                } catch (err: SocketTimeoutException) {
+                    failedModels += candidate
+                    lastErr = err
                 }
             }
             activeConfig.put("model", cur)
             throw lastErr
+        }
+    }
+
+    private suspend fun postHttpWithOptionalFieldRetry(req: JSONObject): String {
+        return try {
+            postHttpWithTransientRetry(req)
+        } catch (err: HttpStatusException) {
+            val patched = if (err.status == 400) stripRejectedOptionalFields(req, err.body) else null
+            if (patched != null) postHttpWithTransientRetry(patched) else throw err
+        }
+    }
+
+    private suspend fun postHttpWithTransientRetry(req: JSONObject): String {
+        return try {
+            postHttp(req)
+        } catch (e: Exception) {
+            if ((e is SocketTimeoutException || e is EOFException) && !closed) {
+                delay(250)
+                postHttp(req)
+            } else throw e
         }
     }
 
@@ -433,6 +507,19 @@ internal class MultiProviderSession(
                     lastErr = err
                 }
             }
+            // Fall back cleanly to Gemini REST API with the same key if Live WebSocket rejects TEXT/session.
+            val restConfig = JSONObject(activeConfig.toString())
+                .put("providerId", "gemini")
+                .put("model", ProviderConfig.spec("gemini").defaultModel)
+                .put("baseUrl", ProviderConfig.spec("gemini").baseUrl)
+            val restPrep = callKernel("prepareStep", JSONObject().put("config", restConfig).put("observation", obs))
+            if (restPrep.optString("mode") == "http") {
+                activeConfig.put("providerId", "gemini")
+                    .put("model", restConfig.getString("model"))
+                    .put("baseUrl", restConfig.getString("baseUrl"))
+                owner.showBanner("Live unavailable — switched to Gemini Flash")
+                return postHttpWithModelFallback(restPrep.getJSONObject("request"), obs)
+            }
             activeConfig.put("model", cur)
             throw lastErr
         }
@@ -442,10 +529,11 @@ internal class MultiProviderSession(
         val url = URL(req.getString("url"))
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = req.optString("method", "POST")
-            connectTimeout = 20_000
-            readTimeout = 45_000
+            connectTimeout = 25_000
+            readTimeout = 90_000
             doOutput = true
             useCaches = false
+            setRequestProperty("Connection", "close")
             val headers = req.optJSONObject("headers")
             if (headers != null) {
                 for (k in headers.keys()) setRequestProperty(k, headers.getString(k))
@@ -474,7 +562,8 @@ internal class MultiProviderSession(
             s.connect(live.getString("url"), headers)
             s.sendText(live.getJSONObject("setupMessage").toString())
             // Consume setupComplete ack.
-            s.readJsonMessage()
+            val ack = s.readJsonMessage() ?: error(s.closeReason ?: "Gemini Live closed during setup")
+            if (ack.has("error")) error(ack.optJSONObject("error")?.optString("message") ?: "Gemini Live setup rejected")
             liveSocket = s
             liveReady = true
         }
@@ -500,7 +589,7 @@ internal class MultiProviderSession(
 
         val collected = StringBuilder()
         while (!closed) {
-            val frame = sock.readJsonMessage() ?: error("Gemini Live connection closed")
+            val frame = sock.readJsonMessage() ?: error(sock.closeReason ?: "Gemini Live connection closed")
             val server = frame.optJSONObject("serverContent") ?: continue
             val modelTurn = server.optJSONObject("modelTurn")
             val mParts = modelTurn?.optJSONArray("parts")

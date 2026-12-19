@@ -47,6 +47,11 @@ test('Gemini Free API request encodes inlineData image and x-goog-api-key header
   assert.equal(parts[0].inlineData.mimeType, 'image/jpeg');
   assert.equal(parts[0].inlineData.data, '/9j/fakebase64');
   assert.ok(parts[1].text.includes('#1 [Button] "Settings"'));
+  assert.deepEqual(out.request.body.generationConfig.thinkingConfig, { thinkingLevel: 'MINIMAL' });
+  assert.equal(out.request.body.generationConfig.maxOutputTokens, 2048);
+
+  const v25 = kernelPrepareStep({ providerId: 'gemini', apiKey: 'AIza-test', model: 'gemini-2.5-flash-lite' }, obs);
+  assert.deepEqual(v25.request.body.generationConfig.thinkingConfig, { thinkingBudget: 0 });
 });
 
 test('Anthropic Claude request uses x-api-key, anthropic-version, and image block', () => {
@@ -109,7 +114,15 @@ test('Response parser extracts fenced JSON and resolves #element taps and ink ov
   assert.equal(out.requiresConfirm, null);
   assert.deepEqual(out.steps[0], { kind: 'announce', text: 'Opening Settings' });
   assert.deepEqual(out.steps[1], { kind: 'click', x: 270, y: 200, button: 'left', count: 1 });
-  assert.deepEqual(out.steps[2], { kind: 'ink_text', points: ['100,200'], text: 'Tap!', color: 'white', size: 24 });
+  assert.deepEqual(out.steps[2], { kind: 'ink_text', xy: [100, 200], text: 'Tap!', color: 'white', size: 24 });
+
+  const withThink = kernelProcessResponse(
+    { providerId: 'openrouter' },
+    { choices: [{ message: { content: '<think>Consider {broken: json} first</think>{"label":"OK","done":true,"actions":[]}' } }] },
+    obs,
+  );
+  assert.equal(withThink.label, 'OK');
+  assert.equal(withThink.done, true);
 });
 
 test('SafetyGate demands confirmation before tapping Send/Pay/Delete buttons and blocks installer/password input', () => {
@@ -150,7 +163,9 @@ test('Offline Demo runs instant commands with zero API key', () => {
 
   const drawStep = kernelPrepareStep({ providerId: 'offline_demo' }, { ...obs, task: 'draw highlight' });
   assert.equal(drawStep.mode, 'steps');
-  assert.ok(drawStep.result.steps.some(s => s.kind === 'ink'));
+  const ink = drawStep.result.steps.find(s => s.kind === 'ink');
+  assert.ok(ink);
+  assert.ok(Array.isArray(ink.xy) && ink.xy.length >= 4 && ink.xy.length % 2 === 0);
 });
 
 test('QuickJS concat loader yields undefined and executes multiCall via deliverResult in bare sandbox', () => {

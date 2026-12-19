@@ -21,8 +21,11 @@ internal class GeminiLiveSocket : AutoCloseable {
     private var output: BufferedOutputStream? = null
     private val rng = SecureRandom()
     @Volatile private var closed = false
+    @Volatile var closeReason: String? = null
+        private set
 
     fun connect(url: String, headers: Map<String, String>) {
+        closeReason = null
         val uri = URI(url)
         val wss = uri.scheme.equals("wss", ignoreCase = true)
         val host = uri.host ?: throw IOException("Missing host")
@@ -34,11 +37,11 @@ internal class GeminiLiveSocket : AutoCloseable {
 
         val sock = if (wss) {
             (SSLSocketFactory.getDefault().createSocket(host, port) as SSLSocket).apply {
-                soTimeout = 30_000
+                soTimeout = 45_000
                 startHandshake()
             }
         } else {
-            Socket(host, port).apply { soTimeout = 30_000 }
+            Socket(host, port).apply { soTimeout = 45_000 }
         }
         socket = sock
         val ins = BufferedInputStream(sock.getInputStream())
@@ -137,7 +140,15 @@ internal class GeminiLiveSocket : AutoCloseable {
                 for (i in payload.indices) payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
             }
             when (opcode) {
-                0x8 -> { close(); return null }
+                0x8 -> {
+                    closeReason = if (payload.size >= 2) {
+                        val code = ((payload[0].toInt() and 0xff) shl 8) or (payload[1].toInt() and 0xff)
+                        val text = payload.copyOfRange(2, payload.size).toString(Charsets.UTF_8).trim()
+                        if (text.isNotEmpty()) "WS $code: $text" else "WS $code"
+                    } else "WS closed"
+                    close()
+                    return null
+                }
                 0x9 -> sendFrame(0xA, payload) // pong
                 0xA -> continue
                 0x1, 0x2, 0x0 -> {

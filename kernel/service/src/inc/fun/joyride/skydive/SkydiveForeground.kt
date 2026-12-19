@@ -97,7 +97,7 @@ class SkydiveForeground : android.app.Service() {
                 val cap = captureSize()
                 w = cap.first
                 h = cap.second
-                if (task.isEmpty()) check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+                ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
                 multi = MultiProviderSession(
                     owner = this,
                     ax = ax,

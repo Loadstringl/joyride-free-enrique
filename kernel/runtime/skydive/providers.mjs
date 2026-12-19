@@ -28,13 +28,13 @@ export const PROVIDER_CATALOG = Object.freeze({
     kind: 'gemini_live',
     requiresKey: true,
     supportsVision: true,
-    defaultModel: 'models/gemini-3.8-live',
+    defaultModel: 'models/gemini-4-live',
     baseUrl: 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
     presets: [
+      'models/gemini-4-live',
       'models/gemini-3.8-live',
-      'models/gemini-live-2.5-flash-native-audio',
+      'models/gemini-3.1-flash-live-preview',
       'models/gemini-2.5-flash-native-audio-preview-12-2025',
-      'models/gemini-2.0-flash-live-001',
     ],
     keyHint: 'Real-time WebSocket stream with Google AI Studio key',
   },
@@ -180,7 +180,7 @@ export function providerSupportsVision(config) {
 
 export function providerFormatElements(elements = []) {
   if (!Array.isArray(elements) || !elements.length) return '(no accessibility elements captured)';
-  return elements.slice(0, 120).map(e => {
+  return elements.slice(0, 80).map(e => {
     const flags = [
       e.clickable ? 'clickable' : '',
       e.editable ? 'editable' : '',
@@ -264,6 +264,16 @@ export function buildProviderRequest(config, observation) {
       parts.push({ inlineData: { mimeType: 'image/jpeg', data: observation.screenshotBase64 } });
     }
     parts.push({ text: userText });
+    const generationConfig = {
+      temperature: 0.1,
+      maxOutputTokens: 2048,
+      responseMimeType: 'application/json',
+    };
+    if (/gemini-2\.5/i.test(modelSlug)) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    } else if (/gemini-[34]|flash-latest/i.test(modelSlug)) {
+      generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+    }
     return {
       url,
       method: 'POST',
@@ -274,11 +284,7 @@ export function buildProviderRequest(config, observation) {
       body: {
         systemInstruction: { parts: [{ text: system }] },
         contents: [{ role: 'user', parts }],
-        generationConfig: {
-          temperature: 0.1,
-          maxOutputTokens: 1024,
-          responseMimeType: 'application/json',
-        },
+        generationConfig,
       },
     };
   }
@@ -303,7 +309,7 @@ export function buildProviderRequest(config, observation) {
       },
       body: {
         model,
-        max_tokens: 1024,
+        max_tokens: 2048,
         system,
         messages: [{ role: 'user', content }],
       },
@@ -315,12 +321,12 @@ export function buildProviderRequest(config, observation) {
   const userContent = useVision
     ? [
         { type: 'text', text: userText },
-        { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${observation.screenshotBase64}`, detail: 'high' } },
+        { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${observation.screenshotBase64}`, detail: 'low' } },
       ]
     : userText;
 
   const extraHeaders = meta.id === 'openrouter'
-    ? { 'HTTP-Referer': 'https://github.com/fun-open/joyride-open', 'X-Title': 'Joyride Open' }
+    ? { 'HTTP-Referer': 'https://github.com/xy-byt/joyride-2.0', 'X-Title': 'Joyride 2.0' }
     : {};
 
   const body = {
@@ -329,11 +335,11 @@ export function buildProviderRequest(config, observation) {
       { role: 'system', content: system },
       { role: 'user', content: userContent },
     ],
-    max_tokens: 1024,
+    max_tokens: 2048,
     ...(model.includes('reasoner') ? {} : { temperature: 0.1 }),
   };
 
-  if (['openai', 'openrouter', 'deepseek', 'groq'].includes(meta.id) && !model.includes('reasoner')) {
+  if (['openai', 'deepseek', 'groq'].includes(meta.id) && !model.includes('reasoner')) {
     body.response_format = { type: 'json_object' };
   }
 
@@ -383,7 +389,9 @@ function extractTextFromRaw(providerId, rawPayload) {
     const candParts = data.candidates?.[0]?.content?.parts
       || data.serverContent?.modelTurn?.parts
       || [];
-    const text = candParts.map(p => p?.text).filter(Boolean).join('\n');
+    const text = candParts.filter(p => !p?.thought).map(p => p?.text).filter(Boolean).join('\n')
+      || data.serverContent?.outputTranscription?.text
+      || '';
     if (text) return text;
     const reason = data.candidates?.[0]?.finishReason;
     throw Error(`Gemini returned no text (${reason || 'empty'})`);
@@ -404,16 +412,28 @@ function extractTextFromRaw(providerId, rawPayload) {
 }
 
 export function extractJsonObject(rawText) {
-  const text = String(rawText || '').trim();
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
-  const candidate = fenced ? fenced[1].trim() : text;
+  const cleaned = String(rawText || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(cleaned);
+  const candidate = fenced ? fenced[1].trim() : cleaned;
   try {
     return JSON.parse(candidate);
   } catch {
-    const start = candidate.indexOf('{');
-    const end = candidate.lastIndexOf('}');
-    if (start >= 0 && end > start) {
-      return JSON.parse(candidate.slice(start, end + 1));
+    for (let i = 0; i < candidate.length; i++) {
+      if (candidate[i] !== '{') continue;
+      let depth = 0;
+      let inStr = false;
+      let esc = false;
+      for (let j = i; j < candidate.length; j++) {
+        const ch = candidate[j];
+        if (esc) { esc = false; continue; }
+        if (ch === '\\' && inStr) { esc = true; continue; }
+        if (ch === '"') { inStr = !inStr; continue; }
+        if (inStr) continue;
+        if (ch === '{') depth++;
+        else if (ch === '}' && --depth === 0) {
+          try { return JSON.parse(candidate.slice(i, j + 1)); } catch { break; }
+        }
+      }
     }
     throw Error('Model did not return valid JSON');
   }
@@ -530,6 +550,26 @@ export function resolveElementPoint(action, elements, frame) {
   };
 }
 
+function pointsToXy(rawPoints, w, h) {
+  const out = [];
+  if (Array.isArray(rawPoints)) {
+    for (let i = 0; i < rawPoints.length; i++) {
+      const p = rawPoints[i];
+      if (typeof p === 'string') {
+        const parts = p.split(',');
+        if (parts.length >= 2) {
+          out.push(clampCoord(parts[0], w), clampCoord(parts[1], h));
+        }
+      } else if (Array.isArray(p) && p.length >= 2) {
+        out.push(clampCoord(p[0], w), clampCoord(p[1], h));
+      } else if (typeof p === 'number' && i + 1 < rawPoints.length && typeof rawPoints[i + 1] === 'number') {
+        out.push(clampCoord(p, w), clampCoord(rawPoints[++i], h));
+      }
+    }
+  }
+  return out;
+}
+
 // Translates model actions into a normalized execution list combining Skydive
 // computer-use primitives and Android native app-launch/TTS commands.
 export function planToAndroidSteps(plan, observation, safetyResult) {
@@ -562,7 +602,7 @@ export function planToAndroidSteps(plan, observation, safetyResult) {
       if (action.element != null) {
         const pt = resolveElementPoint(action, elements, frame);
         steps.push({ kind: 'click', x: pt.x, y: pt.y, button: 'left', count: 1 });
-        steps.push({ kind: 'wait', ms: 180 });
+        steps.push({ kind: 'wait', ms: 300 });
       }
       steps.push({ kind: 'type_text', text: String(action.text || '') });
     } else if (type === 'swipe' || type === 'drag') {
@@ -580,19 +620,22 @@ export function planToAndroidSteps(plan, observation, safetyResult) {
     } else if (type === 'open_app') {
       steps.push({ kind: 'open_app', app: String(action.app || '') });
     } else if (type === 'ink') {
-      steps.push({
-        kind: 'ink',
-        tool: action.tool || 'pen3',
-        points: Array.isArray(action.points) ? action.points : [],
-        color: action.color || 'blue',
-        size: Number(action.size || 6),
-      });
+      const xy = Array.isArray(action.xy) ? action.xy.map((v, idx) => clampCoord(v, idx % 2 === 0 ? w : h)) : pointsToXy(action.points, w, h);
+      if (xy.length >= 2) {
+        steps.push({
+          kind: 'ink',
+          tool: action.tool || 'pen3',
+          xy,
+          color: action.color || 'blue',
+          size: Number(action.size || 6),
+        });
+      }
     } else if (type === 'ink_text') {
       const tx = clampCoord(action.x ?? Math.round(w * 0.15), w);
-      const ty = clampCoord(action.y ?? Math.round(h * 0.25), h);
+      const ty = clampCoord(Math.max(120, Number(action.y ?? Math.round(h * 0.25))), h);
       steps.push({
         kind: 'ink_text',
-        points: [`${tx},${ty}`],
+        xy: [tx, ty],
         text: String(action.text || ''),
         color: action.color || 'white',
         size: Number(action.size || 24),

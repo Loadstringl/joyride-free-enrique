@@ -55,15 +55,15 @@ internal class ProviderConfig(context: Context) {
                 id = "gemini_live",
                 title = "Google Gemini Live (Realtime WebSocket)",
                 shortName = "Gemini Live",
-                defaultModel = "models/gemini-3.8-live",
+                defaultModel = "models/gemini-4-live",
                 baseUrl = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
                 requiresKey = true,
                 supportsVision = true,
                 presets = listOf(
+                    "models/gemini-4-live",
                     "models/gemini-3.8-live",
-                    "models/gemini-live-2.5-flash-native-audio",
+                    "models/gemini-3.1-flash-live-preview",
                     "models/gemini-2.5-flash-native-audio-preview-12-2025",
-                    "models/gemini-2.0-flash-live-001",
                 ),
                 keyHint = "Live bidirectional session with your Google AI Studio key",
             ),
@@ -180,6 +180,10 @@ internal class ProviderConfig(context: Context) {
                 "qwen/qwen2.5-vl-72b-instruct:free",
                 "meta-llama/llama-3.2-11b-vision-instruct:free",
                 "deepseek/deepseek-chat-v3-0324:free",
+            ),
+            "gemini_live" to setOf(
+                "models/gemini-2.0-flash-live-001",
+                "gemini-2.0-flash-live-001",
             ),
         )
 
