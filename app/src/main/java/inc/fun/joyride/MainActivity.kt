@@ -80,9 +80,9 @@ class MainActivity : ComponentActivity() {
     private var popup: PopupMenu? = null
     private var dialog: AlertDialog? = null
 
-    override fun onCreate(state: Bundle?) {
-        super.onCreate(state)
-        lifecycleScope.launch(Dispatchers.IO) { ProviderConfig.refreshCloudEndpoint() }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        CoroutineScope(Dispatchers.IO).launch { ProviderConfig.refreshCloudEndpoint() }
         container = ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
