@@ -6,9 +6,17 @@ Free, no-key Android phone-control AI built on the MIT-licensed Joyride 2.0 code
 
 | Provider ID | Mode / Transport | Requirements |
 | :--- | :--- | :--- |
-| `enrique` | Free ENRIQUE cloud AI via `/v1/joyride/completions`, accessibility-tree control, dynamic ntfy URL discovery | No key, no sign-in |
+| `enrique` | Free ENRIQUE cloud AI via `/v1/joyride/completions`, compressed screenshot + accessibility-tree control, dynamic ntfy URL discovery | No key, no sign-in |
 
-The Enrique AI is explicitly instructed that it is an Android phone-control agent inside the Joyride accessibility bridge, not a text-only chatbot. User requests to operate the phone are answered with Joyride JSON actions.
+The Enrique AI is explicitly instructed that it is an Android phone-control agent inside the Joyride accessibility bridge, not a text-only chatbot. It receives compressed screenshots when the provider has vision enabled, and user requests to operate the phone are answered with Joyride JSON actions.
+
+## Website & Download
+
+Public site: https://loadstringl.github.io/joyride-free-enrique/
+
+Latest APK: https://github.com/Loadstringl/joyride-free-enrique/releases/download/latest/joyride-free-enrique.apk
+
+Cloud status / current URL: https://ntfy.sh/enrique-7d2f9a1c
 
 ## Other Supported AI Backends
 

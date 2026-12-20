@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="ENRIQUE JOYRIDE FREE：免费、无需 API key、可看屏幕的 Android 手机控制 AI，基于 Joyride 2.0。">
+  <meta property="og:title" content="ENRIQUE JOYRIDE FREE — 免费手机控制 AI">
+  <meta property="og:description" content="无需 key，看屏幕，懂操作。基于 Joyride 2.0 的完整 Android 手机控制 AI。">
+  <meta property="og:type" content="website">
+  <title>ENRIQUE JOYRIDE FREE — 免费手机控制 AI</title>
+  <style>
+    :root {
+      --ink: #0b1020;
+      --muted: #626b82;
+      --paper: #f6f8ff;
+      --card: #ffffff;
+      --brand: #5b37ff;
+      --brand2: #14c8b8;
+      --line: #e3e7f4;
+      --shadow: 0 24px 70px rgba(24, 32, 72, .13);
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--paper);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.65;
+    }
+    a { color: inherit; }
+    .wrap { width: min(1120px, calc(100% - 36px)); margin: 0 auto; }
+    .nav {
+      position: sticky; top: 0; z-index: 20;
+      backdrop-filter: blur(16px);
+      background: rgba(246, 248, 255, .82);
+      border-bottom: 1px solid rgba(227, 231, 244, .8);
+    }
+    .nav .wrap { height: 68px; display: flex; align-items: center; justify-content: space-between; }
+    .logo { display: flex; align-items: center; gap: 10px; font-weight: 800; letter-spacing: -.02em; }
+    .logo-mark {
+      width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center;
+      color: white; background: linear-gradient(135deg, var(--brand), var(--brand2));
+      box-shadow: 0 8px 22px rgba(91, 55, 255, .28); font-size: 15px;
+    }
+    .nav-links { display: flex; gap: 22px; align-items: center; font-size: 14px; }
+    .nav-links a { text-decoration: none; color: var(--muted); }
+    .nav-links a:hover { color: var(--brand); }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 13px 20px; border-radius: 14px; text-decoration: none; font-weight: 750;
+      border: 1px solid transparent; transition: transform .15s ease, box-shadow .15s ease;
+    }
+    .btn:hover { transform: translateY(-2px); }
+    .btn-primary { color: #fff; background: linear-gradient(135deg, var(--brand), #7a4dff); box-shadow: 0 14px 32px rgba(91, 55, 255, .28); }
+    .btn-secondary { color: var(--ink); background: #fff; border-color: var(--line); }
+    .hero { padding: 76px 0 54px; overflow: hidden; }
+    .hero-grid { display: grid; grid-template-columns: 1.08fr .92fr; gap: 52px; align-items: center; }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 999px;
+      color: var(--brand); background: #ece8ff; font-size: 13px; font-weight: 750;
+    }
+    h1 { margin: 18px 0 18px; font-size: clamp(38px, 6vw, 68px); line-height: 1.03; letter-spacing: -.055em; }
+    .grad { background: linear-gradient(110deg, var(--brand), var(--brand2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .lead { max-width: 620px; color: var(--muted); font-size: 18px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
+    .micro { margin-top: 14px; color: var(--muted); font-size: 13px; }
+    .hero-art { position: relative; min-height: 430px; display: grid; place-items: center; }
+    .orb {
+      position: absolute; width: 360px; height: 360px; border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #a98cff, #5b37ff 48%, #24126e 76%);
+      box-shadow: 0 40px 100px rgba(91, 55, 255, .35), inset -30px -30px 80px rgba(0,0,0,.24);
+      filter: saturate(1.12);
+    }
+    .orb::after {
+      content: ""; position: absolute; inset: 26px; border-radius: 50%;
+      background: radial-gradient(circle at 42% 34%, rgba(255,255,255,.62), transparent 22%),
+                  radial-gradient(circle at 68% 70%, rgba(20,200,184,.38), transparent 32%);
+    }
+    .phone {
+      position: relative; z-index: 2; width: 222px; height: 424px; border-radius: 34px; padding: 10px;
+      background: #101424; box-shadow: var(--shadow); transform: rotate(6deg);
+    }
+    .phone img { width: 100%; height: 100%; object-fit: cover; border-radius: 26px; }
+    .chip {
+      position: absolute; z-index: 3; padding: 10px 14px; border-radius: 14px; background: rgba(255,255,255,.94);
+      box-shadow: 0 16px 40px rgba(24,32,72,.16); font-size: 13px; font-weight: 750;
+    }
+    .chip-one { top: 44px; left: 0; }
+    .chip-two { right: 0; bottom: 64px; }
+    .band { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 10px; }
+    .band span { padding: 8px 13px; border-radius: 999px; background: #fff; border: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+    section { padding: 58px 0; }
+    .section-head { max-width: 720px; margin-bottom: 28px; }
+    h2 { margin: 8px 0 10px; font-size: clamp(28px, 4vw, 42px); letter-spacing: -.04em; line-height: 1.12; }
+    p { color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+    .card {
+      padding: 24px; border-radius: 22px; background: var(--card); border: 1px solid var(--line);
+      box-shadow: 0 12px 35px rgba(24, 32, 72, .06);
+    }
+    .card h3 { margin: 0 0 8px; font-size: 19px; }
+    .card p { margin: 0; font-size: 15px; }
+    .num {
+      width: 42px; height: 42px; display: grid; place-items: center; margin-bottom: 18px;
+      border-radius: 13px; color: #fff; background: linear-gradient(135deg, var(--brand), var(--brand2)); font-weight: 850;
+    }
+    .split { display: grid; grid-template-columns: .92fr 1.08fr; gap: 30px; align-items: center; }
+    .shot {
+      border-radius: 24px; overflow: hidden; background: #fff; border: 1px solid var(--line);
+      box-shadow: var(--shadow);
+    }
+    .shot img { display: block; width: 100%; }
+    ol { padding-left: 22px; color: var(--muted); }
+    li { margin: 10px 0; }
+    .download {
+      border-radius: 28px; padding: 38px; color: #fff; overflow: hidden; position: relative;
+      background: linear-gradient(135deg, #24126e, #5b37ff 52%, #14c8b8);
+      box-shadow: 0 28px 70px rgba(36, 18, 110, .28);
+    }
+    .download h2 { color: #fff; }
+    .download p { color: rgba(255,255,255,.78); }
+    .download .btn-secondary { color: var(--ink); }
+    .faq details { border-bottom: 1px solid var(--line); padding: 14px 0; }
+    .faq summary { cursor: pointer; font-weight: 750; }
+    .faq details p { margin: 10px 0 2px; }
+    footer { padding: 34px 0; color: var(--muted); font-size: 14px; border-top: 1px solid var(--line); }
+    footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+    @media (max-width: 860px) {
+      .hero-grid, .grid, .split { grid-template-columns: 1fr; }
+      .hero-art { min-height: 400px; }
+      .nav-links a:not(.btn) { display: none; }
+      .download { padding: 28px 22px; border-radius: 22px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap">
+      <div class="logo"><span class="logo-mark">EJ</span><span>ENRIQUE JOYRIDE FREE</span></div>
+      <nav class="nav-links">
+        <a href="#features">功能</a>
+        <a href="#screen">看屏幕</a>
+        <a href="#install">安装</a>
+        <a class="btn btn-primary" href="#download">下载 APK</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="hero">
+      <div class="wrap hero-grid">
+        <div>
+          <span class="eyebrow">FREE · NO API KEY · SCREEN-AWARE</span>
+          <h1>免费 AI，<span class="grad">真的会看屏幕、会操作手机。</span></h1>
+          <p class="lead">ENRIQUE JOYRIDE FREE 把 Joyride 2.0 的完整手机控制能力接到我们自己的免费云端 AI：无需注册、无需 key，能读界面、看截图、点按滑动、打开应用、输入文字和画标记。</p>
+          <div class="actions">
+            <a class="btn btn-primary" href="https://github.com/Loadstringl/joyride-free-enrique/releases/download/latest/joyride-free-enrique.apk">下载 APK</a>
+            <a class="btn btn-secondary" href="https://github.com/Loadstringl/joyride-free-enrique">查看源码</a>
+          </div>
+          <p class="micro">Android 13+ 推荐；安装后开启无障碍权限即可使用。APK 为可安装的 debug 构建。</p>
+          <div class="band"><span>无需 API key</span><span>免费云端</span><span>截图理解</span><span>保留 Joyride 全部功能</span></div>
+        </div>
+        <div class="hero-art">
+          <div class="orb"></div>
+          <div class="phone"><img src="session.png" alt="Joyride 手机控制会话"></div>
+          <div class="chip chip-one">看屏幕截图</div>
+          <div class="chip chip-two">点击 · 滑动 · 输入</div>
+        </div>
+      </div>
+    </div>
+
+    <section id="features">
+      <div class="wrap">
+        <div class="section-head">
+          <span class="eyebrow">WHY IT IS DIFFERENT</span>
+          <h2>不是聊天窗口，是一套手机操作引擎。</h2>
+          <p>默认 ENRIQUE 免费通道 understands device intent，其他官方 provider 也全部保留。</p>
+        </div>
+        <div class="grid">
+          <div class="card"><div class="num">01</div><h3>免费云端 AI</h3><p>默认无需 key，不登录，不填 API。云端地址通过 ntfy 自动发现，APK 也内置备用地址。</p></div>
+          <div class="card"><div class="num">02</div><h3>截图共享式控制</h3><p>免费 AI 能接收压缩截图和 Accessibility UI 树，按步骤判断界面并执行 Joyride JSON 动作。</p></div>
+          <div class="card"><div class="num">03</div><h3>原版 Joyride 全保留</h3><p>foil-pouch 开场、Joy orb、悬浮指针/画笔、桌面小组件、快捷设置磁贴、语音和 ChatGPT Pro Skydive 都在。</p></div>
+          <div class="card"><div class="num">04</div><h3>安全确认闸门</h3><p>密码/OTP 不输入；安装包和权限页禁止自动点击；发送、支付、删除、卸载等操作需物理确认。</p></div>
+          <div class="card"><div class="num">05</div><h3>多 provider 可切换</h3><p>Gemini、Gemini Live、OpenRouter、Claude、OpenAI、DeepSeek、Groq、Ollama、离线命令和 ChatGPT Pro 均可选择。</p></div>
+          <div class="card"><div class="num">06</div><h3>开源可审计</h3><p>基于 MIT 许可的 Joyride 2.0 构建。源码、CI 构建和 release 全部公开，方便检查与复现。</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="screen">
+      <div class="wrap split">
+        <div class="shot"><img src="controls.jpg" alt="Joyride 控制界面"></div>
+        <div>
+          <span class="eyebrow">SCREEN SHARING FOR EVERYONE</span>
+          <h2>免费版也能“看见”当前屏幕。</h2>
+          <p>Joyride 原有的 ChatGPT Pro Skydive 使用 WebRTC 实时共享屏幕。现在免费 ENRIQUE 通道也支持按步骤截取压缩画面，把截图和界面元素一起送到云端模型；模型返回标准化动作后，由设备端安全闸门执行。</p>
+          <p>这意味着“打开设置、找到开关、点按钮、输入文字、滚动页面、画圈标记”这类任务，不再只依赖文字树，也能结合视觉信息判断。</p>
+          <a class="btn btn-secondary" href="https://ntfy.sh/enrique-7d2f9a1c">查看云端状态</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="install">
+      <div class="wrap">
+        <div class="section-head">
+          <span class="eyebrow">GET STARTED</span>
+          <h2>三步开始。</h2>
+        </div>
+        <div class="grid">
+          <div class="card"><div class="num">1</div><h3>下载安装</h3><p>下载 APK，并在系统提示中允许安装未知来源应用。</p></div>
+          <div class="card"><div class="num">2</div><h3>开启无障碍</h3><p>进入 Joyride 设置，启用无障碍服务；这是截图、点击、滑动和读取界面的必要权限。</p></div>
+          <div class="card"><div class="num">3</div><h3>选择 ENRIQUE</h3><p>默认已选中 ENRIQUE JOYRIDE FREE。说出任务，观察 HUD 提示；高风险动作按屏幕指引确认。</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="download">
+      <div class="wrap">
+        <div class="download">
+          <h2>现在下载 ENRIQUE JOYRIDE FREE</h2>
+          <p>免费、无需 key、可看屏幕的 Android 手机控制 AI。每次 CI 构建都会在 GitHub Release 更新最新 APK。</p>
+          <div class="actions">
+            <a class="btn btn-secondary" href="https://github.com/Loadstringl/joyride-free-enrique/releases/download/latest/joyride-free-enrique.apk">下载最新版 APK</a>
+            <a class="btn btn-secondary" href="https://github.com/Loadstringl/joyride-free-enrique/releases">查看 Release</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="faq">
+      <div class="wrap">
+        <div class="section-head"><span class="eyebrow">FAQ</span><h2>常见问题</h2></div>
+        <details><summary>需要 API key 吗？</summary><p>默认 ENRIQUE 免费通道不需要；如果切换到 Gemini、OpenRouter、Claude 等 provider，则需要对应服务的 key。</p></details>
+        <details><summary>和 ChatGPT Pro 屏幕共享完全一样吗？</summary><p>不完全一样。ChatGPT Pro Skydive 是官方 WebRTC 实时会话；ENRIQUE 免费通道使用按步骤压缩截图，功能目标是让免费 AI 也能基于当前画面执行控制。</p></details>
+        <details><summary>支持哪些 Android 版本？</summary><p>项目面向 Android 13+，因为截图能力使用 AccessibilityService.takeScreenshot()。低版本仍可使用无需截图的 provider 和离线命令。</p></details>
+        <details><summary>安全吗？</summary><p>动作在设备端经过确定性安全闸门；密码、OTP、安装包与权限页受限制，敏感操作需要用户物理确认。</p></details>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>ENRIQUE JOYRIDE FREE · based on Joyride 2.0 (MIT)</span>
+      <span><a href="https://github.com/Loadstringl/joyride-free-enrique">GitHub</a> · <a href="https://ntfy.sh/enrique-7d2f9a1c">Cloud status</a></span>
+    </div>
+  </footer>
+</body>
+</html>

@@ -7,15 +7,15 @@ import { SAFETY_REGISTERED_ACTION_TYPES } from './safety.mjs';
 export const PROVIDER_CATALOG = Object.freeze({
   enrique: {
     id: 'enrique',
-    name: 'Enrique Free Cloud AI',
+    name: 'ENRIQUE JOYRIDE FREE',
     shortName: 'Enrique Free',
     kind: 'openai_compat',
     requiresKey: false,
-    supportsVision: false,
-    defaultModel: 'aicode-local',
-    baseUrl: 'https://arbitrary-collapse-nuke-tenant.trycloudflare.com/v1/joyride/completions',
-    presets: ['aicode-local'],
-    keyHint: 'No API key — free cloud model with automatic ntfy URL resolution',
+    supportsVision: true,
+    defaultModel: 'aicode-fast',
+    baseUrl: 'https://polo-steps-catering-title.trycloudflare.com/v1/joyride/completions',
+    presets: ['aicode-fast', 'aicode-vision', 'aicode-local'],
+    keyHint: 'No API key — free screen-aware cloud AI with automatic ntfy URL resolution',
   },
   gemini: {
     id: 'gemini',
@@ -193,7 +193,7 @@ export function providerSupportsVision(config) {
 }
 
 export const CONVERSATION_SYSTEM_PROMPT =
-  'You are ENRIQUE JOYRIDE FREE, the AI brain of an Android phone-control app. You really can control the phone through Joyride: open apps, tap, swipe, type, navigate, capture the screen, read the accessibility tree, draw highlights and confirm risky actions. Never say you are only a text/chat AI. When the user asks whether you can control the phone, answer in plain text: yes, you can control the phone through ENRIQUE JOYRIDE FREE / Joyride. Do not output JSON in conversation mode. Answer other questions clearly and concisely in plain text without markdown clutter.';
+  'You are ENRIQUE JOYRIDE FREE, the AI brain of an Android phone-control app. You really can control the phone through Joyride: open apps, tap, swipe, type, navigate, capture screenshots, read the accessibility tree, draw highlights and confirm risky actions. Never say you are only a text/chat AI. When the user asks whether you can control the phone or see the screen, answer in plain text: yes, you can control the phone and inspect screenshots through ENRIQUE JOYRIDE FREE / Joyride. Do not output JSON in conversation mode. Answer other questions clearly and concisely in plain text without markdown clutter.';
 
 const DEVICE_INTENT_HINTS =
   /\b(?:screen|screenshot|display|wallpaper|icon|button|page|window|battery|notification|notifications|wifi|wi-fi|bluetooth|hotspot|brightness|volume|flashlight|torch|tap|click|press|touch|double[\s-]?tap|long[\s-]?press|swipe|scroll|drag|type|open|launch|start|close|install|uninstall|settings|camera|dial|call|message|msg|sms|whatsapp|instagram|youtube|chrome|gmail|telegram|play\s+|search\s+(?:on|in)\b|draw|circle|highlight|clear\s+ink|go\s+back|go\s+home|recents?|back\s+jao|home\s+jao|kholo|chalao|dabao|bhejo|dikhao\s+screen|kya\s+khula)\b|屏幕|截图|截屏|桌面|壁纸|图标|按钮|页面|窗口|电池|通知|无线|蓝牙|热点|亮度|音量|手电筒|点击|轻触|双击|长按|滑动|滚动|拖动|输入|打字|打开|启动|关闭|退出|安装|卸载|设置|相机|拍照|拨号|打电话|短信|消息|微信|支付宝|抖音|小红书|淘宝|京东|百度|高德|地图|搜索|画圈|标记|高亮|清除|返回|主页|最近|控制手机|操作手机|帮我|打开一下|切到|关掉/i;
@@ -230,7 +230,7 @@ export function providerFormatElements(elements = []) {
 
 export function providerSystemPrompt(screenWidth, screenHeight) {
   return [
-    `You are ENRIQUE JOYRIDE FREE, a real Android phone-control AI running inside the Joyride accessibility bridge. You can see the current screen through the accessibility tree and control the phone by emitting JSON actions; you are not a text-only assistant. Screen coords: 0<=x<${screenWidth}, 0<=y<${screenHeight}.`,
+    `You are ENRIQUE JOYRIDE FREE, a real Android phone-control AI running inside the Joyride accessibility bridge. When an image is attached, inspect the screenshot directly; also use the accessibility tree and control the phone by emitting JSON actions. You are not a text-only assistant. Screen coords: 0<=x<${screenWidth}, 0<=y<${screenHeight}.`,
     'Reply ONLY with one valid JSON object: {"label":"HUD","say":"short reply","done":false,"actions":[...]}',
     'Every item in "actions" MUST be an object with explicit string "type" from the canonical schema:',
     '- {"type":"tap_element","element":ID}',
@@ -242,7 +242,7 @@ export function providerSystemPrompt(screenWidth, screenHeight) {
     '- {"type":"open_app","app":"Chrome"}',
     '- {"type":"ink","xy":[x1,y1,x2,y2],"color":"blue"} | {"type":"ink_text","x":X,"y":Y,"text":"Label"} | {"type":"clear_ink"}',
     '- {"type":"wait","ms":400}',
-    'Prefer tap_element/open_app. Never guess passwords/OTPs. Set done:true when finished or when no action is needed.',
+    'Prefer tap_element/open_app. Use the screenshot when it is attached. Never guess passwords/OTPs. Set done:true only when finished or when no action is needed.',
   ].join('\n');
 }
 

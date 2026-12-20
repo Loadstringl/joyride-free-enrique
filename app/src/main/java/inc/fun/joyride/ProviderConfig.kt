@@ -38,14 +38,14 @@ internal class ProviderConfig(context: Context) {
         val CATALOG: List<Spec> = listOf(
             Spec(
                 id = "enrique",
-                title = "Enrique 免费云端 AI（无需 key）",
+                title = "ENRIQUE JOYRIDE FREE（无需 key，可看屏幕）",
                 shortName = "Enrique Free",
-                defaultModel = "aicode-local",
+                defaultModel = "aicode-fast",
                 baseUrl = ENRIQUE_ENDPOINT,
                 requiresKey = false,
-                supportsVision = false,
-                presets = listOf("aicode-local"),
-                keyHint = "免费云端模型，不需要 API key；地址会自动从 ntfy 获取",
+                supportsVision = true,
+                presets = listOf("aicode-fast", "aicode-vision", "aicode-local"),
+                keyHint = "免费云端 AI，不需要 API key；可看屏幕截图并控制手机，地址自动从 ntfy 获取",
             ),
             Spec(
                 id = "gemini",
