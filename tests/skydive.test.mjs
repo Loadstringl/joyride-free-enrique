@@ -1,4 +1,4 @@
-import {typedSession} from '../kernel/runtime/skydive/session.mjs';
+import {deferred, typedSession} from '../kernel/runtime/skydive/session.mjs';
 import {test} from 'node:test';
 import timing from '../kernel/runtime/skydive/timing.json' with {type:'json'};
 import assert from 'node:assert/strict';
@@ -59,7 +59,7 @@ test('input belongs to the current picture, package and lease', async () => {
 });
 
 test('a pending frame does not serialize input and stop drops its result', async () => {
-  const pending = Promise.withResolvers();
+  const pending = deferred();
   let first = true;
   const {stream, calls, send} = await setup({skydive_frame:() => {
     if (!first) return pending.promise;
@@ -178,7 +178,7 @@ test('Live Voice keeps the same channel across two stops, then hangup closes it 
 });
 
 test('a live stop retires an in-flight picture and cancels any uncommitted preview', async () => {
-  const pending = Promise.withResolvers();
+  const pending = deferred();
   let reads = 0;
   const {stream,calls} = await live({skydive_frame:() => ++reads===2 ? pending.promise : video(reads)});
   await stream.next({video:true});
@@ -195,7 +195,7 @@ test('a live stop retires an in-flight picture and cancels any uncommitted previ
 });
 
 test('stopping during a gesture suppresses the rest of its batch without replay', async () => {
-  const done = Promise.withResolvers();
+  const done = deferred();
   const {stream,calls} = await live({press_key:() => done.promise});
   await stream.next({video:true});
   const first = stream.receive(commands(1,ready('a',press),ready('b',press)));
@@ -280,7 +280,7 @@ test('only ready ink draws, clearing it leaves the app untouched and the next vo
 });
 
 test('overlapping Live Voice marks and clears stay ordered without queuing a gesture', async () => {
-  const attaching = Promise.withResolvers();
+  const attaching = deferred();
   const {stream,calls} = await live({skydive_ink:() => attaching.promise});
   await stream.next({video:true});
   const first = stream.receive(commands(1,ready('circle',stroke)));
@@ -297,7 +297,7 @@ test('overlapping Live Voice marks and clears stay ordered without queuing a ges
 });
 
 test('preview deltas see a begin even when it follows a queued mark in the previous batch', async () => {
-  const attaching = Promise.withResolvers();
+  const attaching = deferred();
   const {stream,calls} = await live({skydive_ink:() => attaching.promise});
   await stream.next({video:true});
   const first = stream.receive(commands(1,ready('circle',stroke)));
@@ -315,7 +315,7 @@ test('preview deltas see a begin even when it follows a queued mark in the previ
 });
 
 test('abandoned previews keep their receipts without dropping new marks or clears', async () => {
-  const attaching = Promise.withResolvers();
+  const attaching = deferred();
   const {stream,calls} = await live({skydive_ink:() => attaching.promise});
   await stream.next({video:true});
   const begin = command_id => ({op:'begin',command_id,command_type:'computer.ink'});
@@ -334,7 +334,7 @@ test('abandoned previews keep their receipts without dropping new marks or clear
 });
 
 test('a live stop interrupts queued ink immediately', async () => {
-  const attaching = Promise.withResolvers();
+  const attaching = deferred();
   const {stream,calls} = await live({skydive_ink:() => attaching.promise});
   await stream.next({video:true});
   const first = stream.receive(commands(1,ready('circle',stroke)));
@@ -405,7 +405,7 @@ test('foreground labels go to the current window without typing or yielding', as
 });
 
 test('a recovered link requires a freshly published frame, including across an outstanding read', async () => {
-  const pending = Promise.withResolvers();
+  const pending = deferred();
   let n = 0;
   const {stream,calls} = await setup({skydive_frame:() => ++n === 2 ? pending.promise : video(n)});
   await stream.next({video:true});
@@ -661,7 +661,7 @@ test('steering discards typing previews and invalidates the old pointer', async 
 
 test('an in-flight gesture cannot restore a discarded cursor or continue the old batch', async () => {
   for (const safety of [false,true]) {
-    const done = Promise.withResolvers();
+    const done = deferred();
     let n = 0;
     const {stream, calls} = await setup({skydive_frame:() => video(++n), click:() => done.promise});
     await stream.next({video:true});
@@ -763,7 +763,7 @@ test('only a pointer drag can ask for Android edge navigation', async () => {
 });
 
 test('overlapping batches cannot replay input or release an in-flight gesture', async () => {
-  const action = Promise.withResolvers();
+  const action = deferred();
   let n = 0;
   const {stream,calls} = await setup({skydive_frame:() => video(++n),drag:() => action.promise});
   await stream.next({video:true});
@@ -783,7 +783,7 @@ test('overlapping batches cannot replay input or release an in-flight gesture', 
 });
 
 test('a skipped move invalidates the pointer even when an earlier move is still in flight', async () => {
-  const pending = Promise.withResolvers();
+  const pending = deferred();
   const {stream,calls} = await setup({
     skydive_open:() => ({app:'org.example',stream_id:'a',cursor:true}),
     skydive_frame:() => video(1), skydive_cursor:() => pending.promise,
@@ -800,7 +800,7 @@ test('a skipped move invalidates the pointer even when an earlier move is still 
 });
 
 test('an overlapping command reports stale context after the in-flight action', async () => {
-  const action = Promise.withResolvers(), reports = [];
+  const action = deferred(), reports = [];
   const {stream,calls} = await setup({skydive_frame:() => video(1),drag:() => action.promise});
   await stream.next({video:true});
   const report = result => reports.push(result);
@@ -848,7 +848,7 @@ test('a fresh voice turn can right-click the visible pointer in the same window'
 });
 
 test('a live stop while moving cannot reuse either cursor location', async () => {
-  const pending = Promise.withResolvers();
+  const pending = deferred();
   let moves = 0;
   const {stream,calls} = await live({
     skydive_open:() => ({app:'org.example',stream_id:'a',foreground:true,live_voice:true,cursor:true}),
@@ -913,7 +913,7 @@ test('the device decides whether an in-flight release beat the gesture deadline'
   t.mock.timers.enable({apis:['setTimeout']});
   for (const accepted of [true,false]) {
     let n = 0;
-    const ack = Promise.withResolvers();
+    const ack = deferred();
     const {stream,calls} = await live({drag:() => ++n === 2 ? ack.promise : true});
     await stream.next({video:true});
     await stream.receive(commands(0,ready('aim',move(40,310)),ready('down',down)));
@@ -928,7 +928,7 @@ test('the device decides whether an in-flight release beat the gesture deadline'
 });
 
 test('a window change caused by a delivered release cannot retract that release', async () => {
-  const ack = Promise.withResolvers();
+  const ack = deferred();
   let n = 0;
   const {stream} = await live({drag:() => ++n === 2 ? ack.promise : true});
   await stream.next({video:true});
@@ -992,8 +992,8 @@ test('Alt+Left still navigates Back while Option+Left moves within the editor', 
 });
 
 test('a fresh pointer gesture after editing queues motion and release during DOWN', async () => {
-  const ack = Promise.withResolvers();
-  const sent = Promise.withResolvers();
+  const ack = deferred();
+  const sent = deferred();
   const {stream,calls} = await live({drag:() => { sent.resolve(); return ack.promise; }});
   await stream.next({video:true});
   await stream.receive(commands(0,ready('paste',pressKey('cmd+v'))));
@@ -1010,7 +1010,7 @@ test('a fresh pointer gesture after editing queues motion and release during DOW
 });
 
 test('modifier presses can straddle batches, releases and an outstanding Android receipt', async () => {
-  const ack = Promise.withResolvers();
+  const ack = deferred();
   const {stream,calls} = await live({press_key:() => ack.promise});
   await stream.next({video:true});
   const start = stream.receive(commands(0,ready('cmd',holdKey('leftCommand')),ready('shift',holdKey('Shift')),
@@ -1173,7 +1173,7 @@ test('standalone relative sleep is cancellable and never authorizes stale input'
 
 test('a split desktop Select All waits for selection before replacing a draft', async () => {
   for (const mode of ['accepted','refused','newWindow','redirect','unsupported']) {
-    const pending = Promise.withResolvers(), sent = Promise.withResolvers();
+    const pending = deferred(), sent = deferred();
     let n = 0;
     const {stream,calls} = await live({
       skydive_frame:() => video(++n,mode === 'newWindow' ? n : 1),
@@ -1293,7 +1293,7 @@ test('repeated editing keys can share a picture without authorizing another clic
 
 test('the Pixel can receive sleep and release before Android acknowledges DOWN', async t => {
   t.mock.timers.enable({apis:['setTimeout']});
-  const ack = Promise.withResolvers(), sent = Promise.withResolvers();
+  const ack = deferred(), sent = deferred();
   const {stream,calls} = await live({
     skydive_open:() => ({app:'org.example',stream_id:'a',foreground:true,live_voice:true,cursor:true}),
     drag:() => { sent.resolve(); return ack.promise; },
@@ -1317,7 +1317,7 @@ test('the Pixel can receive sleep and release before Android acknowledges DOWN',
 
 test('only the dependent pointer action waits for a pending cursor, and stop still wins', async () => {
   for (const mode of ['click','hold','stop','rejected','redirect']) {
-    const ack = Promise.withResolvers();
+    const ack = deferred();
     const {stream,calls} = await live({
       skydive_open:() => ({app:'org.example',stream_id:'a',foreground:true,live_voice:true,cursor:true}),
       skydive_cursor:() => ack.promise,
@@ -1438,7 +1438,7 @@ test('only a normal terminal command can keep the task display for native CUA', 
 });
 
 for (const type of ['computer.stop','computer.hangup']) test(type + ' revokes the stream before any further updates or new input', async () => {
-  const release = Promise.withResolvers();
+  const release = deferred();
   const {stream, calls} = await setup({skydive_stop:() => release.promise});
   const reported = [];
   const ending = stream.receive(commands(0,
@@ -1485,7 +1485,7 @@ test('an unsupported desktop instruction never runs dependent input and a fresh 
 });
 
 test('a read spanning a completed gesture cannot supply the next tap', async () => {
-  const pending = Promise.withResolvers();
+  const pending = deferred();
   let n = 0;
   const {stream,calls} = await setup({skydive_frame:() => ++n === 2 ? pending.promise : video(n)});
   await stream.next({video:true});
@@ -1513,7 +1513,7 @@ test('a new Android window cannot finish typing previewed for the previous windo
 });
 
 test('interrupted ready commands in a batch cannot be replayed against a new frame', async () => {
-  const done = Promise.withResolvers();
+  const done = deferred();
   let n = 0;
   const {stream,calls} = await setup({skydive_frame:() => video(++n), press_key:() => done.promise});
   await stream.next({video:true});
@@ -1564,7 +1564,7 @@ test('abort racing the opening reply closes only the newly granted stream', asyn
 });
 
 test('a fresh sample of a static screen allows new input without reviving the old observation', async () => {
-  const wake = Promise.withResolvers();
+  const wake = deferred();
   let count = 0;
   const {stream,calls} = await setup({
     skydive_frame:() => count++ ? wake.promise : video(1),

@@ -11,13 +11,16 @@ permissions:
 
 jobs:
   test-kernel:
+    strategy:
+      matrix:
+        node-version: [ '20', '24' ]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
-      - name: Run Skydive & Multi-Provider Kernel Tests
+          node-version: ${{ matrix.node-version }}
+      - name: Run Skydive & Multi-Provider Kernel Tests (Node ${{ matrix.node-version }})
         run: node --test tests/*.test.mjs
 
   build-apk:
@@ -37,33 +40,58 @@ jobs:
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/build-tools/37.0.0" >> "$GITHUB_PATH"
           SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | sort | tail -n1)
           test -x "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platforms;android-37.0" "build-tools;37.0.0" "platform-tools"
-      - name: Run Kotlin Unit Tests, Lint & Assemble Debug APK
+      - name: Decode Release Signing Keystore
+        if: env.HAS_SIGNING == 'true'
+        env:
+          HAS_SIGNING: ${{ secrets.SKYDROID_STORE_B64 != '' }}
+          SKYDROID_STORE_B64: ${{ secrets.SKYDROID_STORE_B64 }}
+        run: |
+          set -euo pipefail
+          echo "$SKYDROID_STORE_B64" | base64 --decode > "$RUNNER_TEMP/joyride-release.p12"
+          echo "SKYDROID_STORE=$RUNNER_TEMP/joyride-release.p12" >> "$GITHUB_ENV"
+      - name: Run Unit Tests, Lint & Build Signed Release APK
+        env:
+          SKYDROID_PASSWORD: ${{ secrets.SKYDROID_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon --stacktrace testDebugUnitTest lintDebug assembleDebug
-      - name: Upload Installable Debug APK Artifact
+          if [ -n "${SKYDROID_STORE:-}" ]; then
+            ./gradlew --no-daemon --stacktrace testDebugUnitTest testReleaseUnitTest lintRelease assembleRelease
+            apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
+            BADGING=$(aapt2 dump badging app/build/outputs/apk/release/app-release.apk)
+            echo "$BADGING" | head -n 5
+            echo "$BADGING" | grep -q "package: name='inc.fun.joyride'"
+            if echo "$BADGING" | grep -q "application-debuggable"; then
+              echo "ERROR: Release APK must not be debuggable" >&2
+              exit 1
+            fi
+          else
+            ./gradlew --no-daemon --stacktrace testDebugUnitTest lintDebug assembleDebug
+          fi
+      - name: Upload Installable Signed Release APK Artifact
+        if: secrets.SKYDROID_STORE_B64 != ''
         uses: actions/upload-artifact@v4
         with:
-          name: joyride-2.0-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: joyride-2.0-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
-      - name: Publish Latest APK Release
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+      - name: Publish Latest Release APK
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && secrets.SKYDROID_STORE_B64 != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/joyride-2.0-debug.apk
-          (cd dist && sha256sum joyride-2.0-debug.apk > joyride-2.0-debug.apk.sha256)
+          cp app/build/outputs/apk/release/app-release.apk dist/joyride-2.0.apk
+          (cd dist && sha256sum joyride-2.0.apk > joyride-2.0.apk.sha256)
           gh release delete latest --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
-          gh release create latest dist/joyride-2.0-debug.apk dist/joyride-2.0-debug.apk.sha256 \
+          gh release create latest dist/joyride-2.0.apk dist/joyride-2.0.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Joyride 2.0 (Latest Build)" \
-            --notes "Automated Debug APK build (ARM64, Android 13+). Supports Gemini, Gemini Live, OpenRouter Free, Claude, OpenAI API, DeepSeek, Groq, Local Ollama, Offline Demo & ChatGPT Pro." \
+            --title "Joyride 2.0 (Latest Signed Release)" \
+            --notes "Signed non-debuggable Release APK (inc.fun.joyride, ARM64, Android 13+, R8 minified). Supports Gemini, Gemini Live, OpenRouter Free, Claude, OpenAI API, DeepSeek, Groq, Local Ollama, Offline Demo & ChatGPT Pro." \
             --latest

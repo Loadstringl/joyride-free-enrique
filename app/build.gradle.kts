@@ -29,6 +29,9 @@ android {
     if (releaseStore != null) {
         signingConfigs.create("prototype") {
             storeFile = file(releaseStore)
+            if (releaseStore.endsWith(".p12", ignoreCase = true) || releaseStore.endsWith(".pfx", ignoreCase = true)) {
+                storeType = "PKCS12"
+            }
             storePassword = providers.environmentVariable("SKYDROID_PASSWORD").get()
             keyAlias = "skydroid"
             keyPassword = storePassword

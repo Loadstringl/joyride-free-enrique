@@ -462,8 +462,8 @@ internal class HomeView(
     context: Context,
     start: () -> Unit,
     options: (View) -> Unit,
-    private val pickProvider: () -> Unit,
     discord: () -> Unit,
+    private val pickProvider: () -> Unit = {},
 ) : FrameLayout(context) {
     private val art = context.illustration(SkyView.Scene.HOME)
     private val control = FrameLayout(context)

@@ -456,3 +456,54 @@ test('Task orchestration A-G: state machine, guards, strict order, bounded retri
     }
   }
 });
+
+test('Offline Demo supports type, Hinglish commands, and SafetyGate blocks dangerous/password typing', () => {
+  const obsEditable = {
+    foregroundPackage: 'com.whatsapp',
+    screenWidth: 1080,
+    screenHeight: 2400,
+    elements: [{ id: 5, editable: true, focused: true, text: '', hint: 'Message' }],
+  };
+  const typed = kernelPrepareStep({ providerId: 'offline_demo' }, { ...obsEditable, task: 'type "hello world"' });
+  assert.equal(typed.mode, 'steps');
+  assert.equal(typed.result.steps.at(-1).kind, 'type_text');
+  assert.equal(typed.result.steps.at(-1).text, 'hello world');
+
+  const likho = kernelPrepareStep({ providerId: 'offline_demo' }, { ...obsEditable, task: 'namaste likho' });
+  assert.equal(likho.result.steps.at(-1).kind, 'type_text');
+  assert.equal(likho.result.steps.at(-1).text, 'namaste');
+
+  const kholo = kernelPrepareStep({ providerId: 'offline_demo' }, { ...obsEditable, task: 'settings kholo' });
+  assert.equal(kholo.result.steps.at(-1).kind, 'open_app');
+  assert.equal(kholo.result.steps.at(-1).app, 'settings');
+
+  const scrollKaro = kernelPrepareStep({ providerId: 'offline_demo' }, { ...obsEditable, task: 'scroll karo' });
+  assert.equal(scrollKaro.result.steps.at(-1).kind, 'scroll');
+  assert.ok(scrollKaro.result.steps.at(-1).dy > 0);
+
+  const dangerous = kernelPrepareStep({ providerId: 'offline_demo' }, { ...obsEditable, task: 'type rm -rf /' });
+  assert.equal(dangerous.result.steps.some(s => s.kind === 'type_text'), false);
+  assert.match(dangerous.result.say, /Blocked/i);
+
+  const suCmd = kernelPrepareStep({ providerId: 'offline_demo' }, { ...obsEditable, task: 'type su -c id' });
+  assert.equal(suCmd.result.steps.some(s => s.kind === 'type_text'), false);
+
+  const obsPassword = {
+    foregroundPackage: 'com.android.settings',
+    screenWidth: 1080,
+    screenHeight: 2400,
+    elements: [{ id: 1, role: 'PasswordField', label: 'Password field', text: '', desc: '', editable: true, focused: true, password: true }],
+  };
+  const pwdOut = kernelPrepareStep({ providerId: 'offline_demo' }, { ...obsPassword, task: 'type mysecret' });
+  assert.equal(pwdOut.result.steps.some(s => s.kind === 'type_text'), false);
+  assert.match(pwdOut.result.say, /sensitive|password/i);
+});
+
+test('Ollama omits Authorization header entirely when key is empty, blank, null, or undefined', () => {
+  for (const apiKey of [undefined, null, '', '   ', 'null', 'undefined']) {
+    const out = kernelPrepareStep({ providerId: 'ollama', model: 'qwen2.5vl:7b', apiKey }, obs);
+    assert.equal(Object.hasOwn(out.request.headers, 'Authorization'), false);
+  }
+  const withKey = kernelPrepareStep({ providerId: 'ollama', model: 'qwen2.5vl:7b', apiKey: 'secret-token' }, obs);
+  assert.equal(withKey.request.headers.Authorization, 'Bearer secret-token');
+});

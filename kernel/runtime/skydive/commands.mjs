@@ -294,7 +294,9 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding)
     if (waiting + ready.length > 128) throw Error('Too many pending command updates');
     waiting += ready.length;
     const prior = tail;
-    const current = {kind, ...Promise.withResolvers()};
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    const current = {kind, promise, resolve, reject};
     tail = current;
     try {
       if (prior) await prior.promise;

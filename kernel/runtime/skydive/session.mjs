@@ -6,6 +6,12 @@ import timing from './timing.json' with {type:'json'};
 
 export const channelOptions = Object.freeze({negotiated:true, id:0});
 
+export function deferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return {promise, resolve, reject};
+}
+
 function identifier(value, kind) {
   if (typeof value !== 'string' || !value.trim() || value.length > 256) throw Error('Invalid Skydive ' + kind + ' ID');
   return value;
@@ -15,8 +21,7 @@ export function offerBody({type, sdp}) {
   if (type !== 'offer' || typeof sdp !== 'string' || !sdp) throw Error('Invalid Skydive offer');
   // Local peers see this offer. For authenticated calls the kernel takes
   // only the SDP and constructs its own session.
-  // TODO: Match ANDROID when SkydiveSignaling retires PROTOTYPE_PLATFORM.
-  return {session:{type:'skydive', computer:{platform:'macos'}},
+  return {session:{type:'skydive', computer:{platform:'android'}},
     transport:{type:'webrtc', dcid:channelOptions.id, sdp}};
 }
 
@@ -84,7 +89,7 @@ export function typedSession({instruction, voice = false, send, ready, close, co
     } else if (state === 'disconnected' && active && !receipt) {
       if (disconnected) return;
       disconnected = true;
-      reconnect = Promise.withResolvers();
+      reconnect = deferred();
       timeout = deadline('Skydive peer disconnected');
       linkChanged(false);
     } else if (['failed','disconnected','closed'].includes(state)) {
@@ -109,7 +114,7 @@ export function typedSession({instruction, voice = false, send, ready, close, co
     validate(text);
     redirect();
     timeout = deadline();
-    const completion = Promise.withResolvers();
+    const completion = deferred();
     try { submit(text, completion); }
     catch {
       stop();

@@ -152,8 +152,9 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 options = ::options,
+                discord = { browse(Uri.parse("https://discord.gg/qYBbGmwBhr")) },
                 pickProvider = ::configureFreeAi,
-            ) { browse(Uri.parse("https://discord.gg/qYBbGmwBhr")) }
+            )
         }
         pages.addView(screen, MATCH_PARENT, MATCH_PARENT)
         if (intro != null) {
@@ -632,7 +633,7 @@ class MainActivity : ComponentActivity() {
             widgetStart = false
             if (page == Page.HOME && !live && !pendingStart) {
                 dialog?.dismiss()
-                startVoice()
+                if (!useProSkydive && !providers.voiceLoopEnabled) openTaskPrompt() else startVoice()
             }
         }
     }

@@ -299,8 +299,17 @@ internal class MultiProviderSession(
                 "initTaskState",
                 JSONObject().put("task", task).put("taskId", taskId),
             )
-            val maxSteps = if (activeConfig.optString("providerId") == "offline_demo") 1 else 16
+            val isOffline = activeConfig.optString("providerId") == "offline_demo"
+            val maxSteps = if (isOffline) taskState.optInt("total_steps", 1).coerceIn(1, 8) else 16
             var repairAttempts = 0
+
+            // Wait briefly on step 1 for GLOBAL_ACTION_HOME transition so we don't snapshot Joyride's closing window.
+            val homeDeadline = System.currentTimeMillis() + 500L
+            while (!closed && System.currentTimeMillis() < homeDeadline) {
+                val fg = currentForegroundPackage()
+                if (fg.isNotEmpty() && fg != owner.packageName) break
+                delay(75)
+            }
 
             for (step in 1..maxSteps) {
                 if (closed || !currentCoroutineContext().isActive) break
@@ -893,7 +902,12 @@ internal class MultiProviderSession(
             if (forceClose) setRequestProperty("Connection", "close")
             val headers = req.optJSONObject("headers")
             if (headers != null) {
-                for (k in headers.keys()) setRequestProperty(k, headers.getString(k))
+                for (k in headers.keys()) {
+                    val v = headers.optString(k).trim()
+                    if (v.isEmpty()) continue
+                    if (k.equals("Authorization", ignoreCase = true) && v.equals("Bearer", ignoreCase = true)) continue
+                    setRequestProperty(k, v)
+                }
             }
         }
         try {

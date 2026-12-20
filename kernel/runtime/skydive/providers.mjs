@@ -279,7 +279,8 @@ function normalizedEndpoint(baseUrl) {
 export function buildProviderRequest(config, observation) {
   const meta = providerMeta(config?.providerId);
   const model = String(config?.model || meta.defaultModel).trim() || meta.defaultModel;
-  const apiKey = String(config?.apiKey || '').trim();
+  const rawKey = config?.apiKey;
+  const apiKey = (rawKey == null || rawKey === 'null' || rawKey === 'undefined') ? '' : String(rawKey).trim();
   const isConversation = Boolean(observation?.conversation);
   const stream = Boolean(config?.stream);
   const useVision = !isConversation && Boolean(observation?.screenshotBase64) && providerSupportsVision({ ...config, model });
@@ -420,7 +421,7 @@ export function buildProviderRequest(config, observation) {
     conversation: isConversation,
     headers: {
       'Content-Type': 'application/json',
-      ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      ...(apiKey.length > 0 ? { Authorization: `Bearer ${apiKey}` } : {}),
       ...extraHeaders,
     },
     body,
@@ -735,11 +736,32 @@ export function tryInstantFastPlan(instruction, observation = {}) {
   if (/^(?:show\s+)?recents?$/.test(low)) {
     return { label: 'Recents', say: '', done: true, actions: [{ type: 'key', key: 'recents' }] };
   }
-  if (/^scroll\s+(down|up|left|right)$/.test(low)) {
-    const dir = low.split(/\s+/)[1];
+  if (/^(?:scroll(?:\s+(down|up|left|right))?|scroll\s+karo|(?:niche|neeche)\s+scroll(?:\s+karo)?|upar\s+scroll(?:\s+karo)?)$/.test(low)) {
+    let dir = 'down';
+    if (/\b(?:up|upar)\b/.test(low)) dir = 'up';
+    else if (/\bleft\b/.test(low)) dir = 'left';
+    else if (/\bright\b/.test(low)) dir = 'right';
     const dy = dir === 'down' ? 420 : dir === 'up' ? -420 : 0;
     const dx = dir === 'right' ? 220 : dir === 'left' ? -220 : 0;
     return { label: `Scrolling ${dir}`, say: '', done: true, actions: [{ type: 'scroll', dx, dy }] };
+  }
+  const typeMatch = /^(?:type|write|enter)\s+(.+)$/i.exec(raw) || /^(.+?)\s+likho$/i.exec(raw);
+  if (typeMatch && !/\b(?:and|then|aur|phir)\s+(?:press|tap|click|send|open|go)\b/i.test(typeMatch[1])) {
+    const candidate = typeMatch[1].trim();
+    const quoted = /^"([^"]*)"$|^'([^']*)'$/.exec(candidate);
+    const text = (quoted ? (quoted[1] ?? quoted[2]) : candidate).trim();
+    if (text) {
+      const editable = elements.find(e => e.editable && e.focused) || elements.find(e => e.editable);
+      const action = editable
+        ? { type: 'type_element', element: editable.id, text }
+        : { type: 'type', text };
+      return {
+        label: `Typing "${text.slice(0, 24)}"`,
+        say: '',
+        done: true,
+        actions: [action],
+      };
+    }
   }
   if (/^(draw|circle|highlight)(?:\s+highlight)?$/.test(low)) {
     const cx = Math.floor(w / 2), cy = Math.floor(h / 2), r = Math.min(80, Math.floor(w / 5));
@@ -762,7 +784,7 @@ export function tryInstantFastPlan(instruction, observation = {}) {
     return { label: 'Cleared', say: '', done: true, actions: [{ type: 'clear_ink' }] };
   }
 
-  const openMatch = /^(?:open|launch|start)\s+(.+)$/i.exec(raw) || /^(.+?)\s+(?:kholo|chalao|open)$/i.exec(raw);
+  const openMatch = /^(?:open|launch|start)\s+(.+)$/i.exec(raw) || /^(.+?)\s+(?:kholo|chalao|open(?:\s+karo)?)$/i.exec(raw);
   if (openMatch && !MULTI_STEP_HINTS.test(openMatch[1])) {
     const app = openMatch[1].trim().replace(/^["']|["']$/g, '').replace(/\s+(?:app|only|please|now)$/gi, '');
     if (app && app.split(/\s+/).length <= 3) {
@@ -802,7 +824,7 @@ export function offlinePlan(instruction, observation = {}) {
   }
   return tryInstantFastPlan(raw, observation) || {
     label: 'Offline Demo',
-    say: 'Offline Demo supports open, scroll, back, home, draw, clear, or connect Gemini/OpenRouter for full vision AI.',
+    say: 'Offline Demo supports open, type, scroll, back, home, tap, draw, clear, or connect Gemini/OpenRouter for full vision AI.',
     done: true,
     actions: [{ type: 'ink_text', x: Math.round(w * 0.12), y: Math.round(h * 0.25), text: 'Add Gemini / OpenRouter key in Menu for full AI!', color: 'blue' }],
   };

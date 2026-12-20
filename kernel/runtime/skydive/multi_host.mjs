@@ -44,15 +44,17 @@ export function parseOrderedTaskSteps(taskText) {
   const steps = [];
   for (const clause of clauses) {
     const low = clause.toLowerCase();
-    const openM = /^(?:open|launch|start)\s+(.+)$/i.exec(clause) || /^(.+?)\s+(?:kholo|chalao|open)$/i.exec(clause);
+    const openM = /^(?:open|launch|start)\s+(.+)$/i.exec(clause) || /^(.+?)\s+(?:kholo|chalao|open(?:\s+karo)?)$/i.exec(clause);
     if (openM) {
       const app = openM[1].trim().replace(/^["']|["']$/g, '').replace(/\s+(?:app|only|please|now)$/gi, '');
       steps.push({ kind: 'open_app', app, action: { type: 'open_app', app } });
       continue;
     }
-    const typeM = /^(?:type|write|enter)\s+(.+)$/i.exec(clause);
+    const typeM = /^(?:type|write|enter)\s+(.+)$/i.exec(clause) || /^(.+?)\s+likho$/i.exec(clause);
     if (typeM) {
-      const text = typeM[1].trim().replace(/^["']|["']$/g, '');
+      const candidate = typeM[1].trim();
+      const quoted = /^"([^"]*)"$|^'([^']*)'$/.exec(candidate);
+      const text = (quoted ? (quoted[1] ?? quoted[2]) : candidate).trim();
       if (text) {
         steps.push({ kind: 'type_text', text, action: { type: 'type', text } });
         continue;
@@ -74,9 +76,9 @@ export function parseOrderedTaskSteps(taskText) {
       steps.push({ kind: 'tap_target', target, action: { type: 'tap', label: target } });
       continue;
     }
-    const scrollM = /^scroll\s+(down|up|left|right)$/i.exec(low);
+    const scrollM = /^(?:scroll(?:\s+(down|up|left|right))?|scroll\s+karo|(?:niche|neeche)\s+scroll(?:\s+karo)?|upar\s+scroll(?:\s+karo)?)$/i.exec(low);
     if (scrollM) {
-      const dir = scrollM[1];
+      const dir = scrollM[1] || (/\bupar\b/.test(low) ? 'up' : 'down');
       const dy = dir === 'down' ? 420 : dir === 'up' ? -420 : 0;
       const dx = dir === 'right' ? 220 : dir === 'left' ? -220 : 0;
       steps.push({ kind: 'scroll', dx, dy, action: { type: 'scroll', dx, dy } });
@@ -365,7 +367,7 @@ export function verifyStepOutcome(taskState, action, execOutcome = {}, beforeObs
   return { verified: false, canRetry: false, status: TASK_STATUS.FAILED, reason: failureReason };
 }
 
-export function planDeterministicStepAction(taskState, observation = {}, confirmations = true) {
+export function planDeterministicStepAction(taskState, observation = {}, confirmations = true, offlineMode = false) {
   const active = getActiveStep(taskState);
   if (!active || active.execution_status === TASK_STATUS.COMPLETED) return null;
   const elements = observation?.elements || [];
@@ -376,6 +378,7 @@ export function planDeterministicStepAction(taskState, observation = {}, confirm
   } else if (active.kind === 'type_text') {
     const editable = elements.find(e => e.editable && e.focused) || elements.find(e => e.editable);
     if (editable) action = { type: 'type_element', element: editable.id, text: active.text };
+    else if (offlineMode) action = { type: 'type', text: active.text };
   } else if (active.kind === 'send') {
     const sendHits = elements.filter(e => {
       const txt = [e.label, e.text, e.desc].filter(Boolean).join(' ').trim();
@@ -467,7 +470,32 @@ export function kernelClassifyIntent(config, observation) {
 
 export function kernelPrepareStep(config, observation) {
   const meta = providerMeta(config?.providerId);
-  if (meta.kind === 'offline') {
+  const isOffline = meta.kind === 'offline';
+
+  const intent = (observation?.step === 1 && !observation?.lastError && config?.fastPath !== false && !observation?.forceDeviceMode)
+    ? classifyTaskIntent(observation?.task || '', observation)
+    : (observation?.conversation ? 'conversation' : 'device_task');
+
+  const isConversation = !isOffline && intent === 'conversation';
+  if (!isConversation && observation?.taskState) {
+    const det = planDeterministicStepAction(observation.taskState, observation, config?.confirmations !== false, isOffline);
+    if (det) {
+      if (det.guardedOut) {
+        return { mode: 'guarded_error', code: det.code, reason: det.reason, conversation: false };
+      }
+      return {
+        mode: 'steps',
+        conversation: false,
+        guarded: true,
+        alreadySatisfied: det.alreadySatisfied,
+        action_id: det.action_id,
+        action: det.action,
+        result: det.result,
+      };
+    }
+  }
+
+  if (isOffline) {
     const plan = offlinePlan(observation?.task || '', observation);
     const safety = safetyAssessPlan(plan.actions, {
       elements: observation?.elements || [],
@@ -484,29 +512,6 @@ export function kernelPrepareStep(config, observation) {
         valid: true,
       },
     };
-  }
-
-  const intent = (observation?.step === 1 && !observation?.lastError && config?.fastPath !== false && !observation?.forceDeviceMode)
-    ? classifyTaskIntent(observation?.task || '', observation)
-    : (observation?.conversation ? 'conversation' : 'device_task');
-
-  const isConversation = intent === 'conversation';
-  if (!isConversation && observation?.taskState) {
-    const det = planDeterministicStepAction(observation.taskState, observation, config?.confirmations !== false);
-    if (det) {
-      if (det.guardedOut) {
-        return { mode: 'guarded_error', code: det.code, reason: det.reason, conversation: false };
-      }
-      return {
-        mode: 'steps',
-        conversation: false,
-        guarded: true,
-        alreadySatisfied: det.alreadySatisfied,
-        action_id: det.action_id,
-        action: det.action,
-        result: det.result,
-      };
-    }
   }
 
   if (intent === 'instant_action') {

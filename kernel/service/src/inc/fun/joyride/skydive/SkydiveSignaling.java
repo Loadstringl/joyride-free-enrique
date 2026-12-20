@@ -21,8 +21,7 @@ final class SkydiveSignaling implements AutoCloseable {
         final String wire;
         Platform(String wire) { this.wire = wire; }
     }
-    // TODO: Switch to ANDROID before release, once Android offers are supported.
-    private static final Platform PROTOTYPE_PLATFORM = Platform.MACOS_EVALUATION;
+    static final Platform DEFAULT_PLATFORM = Platform.ANDROID;
     interface Login { ChatCredentials current(int remainingMs) throws Exception; }
 
     static void authorize(HttpsURLConnection request, ChatCredentials credentials) throws IOException {
@@ -93,7 +92,7 @@ final class SkydiveSignaling implements AutoCloseable {
     }
 
     static JSONObject offer(String sdp) throws Exception {
-        return offer(sdp, PROTOTYPE_PLATFORM);
+        return offer(sdp, DEFAULT_PLATFORM);
     }
 
     static JSONObject offer(String sdp, Platform platform) throws Exception {
@@ -138,7 +137,7 @@ final class SkydiveSignaling implements AutoCloseable {
 
     public Answer answer(String sdp, boolean ink) throws Exception {
         long deadline = clock.getAsLong() + budget;
-        byte[] body = offer(sdp, PROTOTYPE_PLATFORM, ink).toString().getBytes(StandardCharsets.UTF_8);
+        byte[] body = offer(sdp, DEFAULT_PLATFORM, ink).toString().getBytes(StandardCharsets.UTF_8);
         ChatCredentials credential = login.current(remaining(deadline));
         HttpsURLConnection request = (HttpsURLConnection) new URL("https://chatgpt.com/realtime/sd").openConnection();
         pending = request;

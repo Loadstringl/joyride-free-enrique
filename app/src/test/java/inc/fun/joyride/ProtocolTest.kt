@@ -53,8 +53,9 @@ class ProtocolTest {
     @Test fun signaling() {
         val offer = SkydiveSignaling.offer("sdp")
         assertEquals("skydive", offer.getJSONObject("session").getString("type"))
+        assertEquals("android", offer.getJSONObject("session").getJSONObject("computer").getString("platform"))
         assertEquals(0, offer.getJSONObject("transport").getInt("dcid"))
-        val ink = SkydiveSignaling.offer("sdp", SkydiveSignaling.Platform.MACOS_EVALUATION, true)
+        val ink = SkydiveSignaling.offer("sdp", SkydiveSignaling.Platform.ANDROID, true)
         fun drawing(o: JSONObject) = o.getJSONObject("session").getJSONObject("computer")
             .getJSONObject("drawing").getJSONArray("supported")
         assertEquals(0, drawing(offer).length())

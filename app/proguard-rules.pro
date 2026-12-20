@@ -1,3 +1,10 @@
+# Preserve Kotlin generic signatures and runtime annotations for QuickJS type converters and coroutines.
+-keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations
+
+-keep class com.dokar.quickjs.** { *; }
+-dontwarn com.dokar.quickjs.**
+-keepclassmembers class inc.fun.joyride.skydive.MultiProviderSession { *; }
+
 # The WebRTC AAR ships without consumer rules. Its native library looks up
 # these callbacks, their declaring classes and their parameter types by name.
 -keepclasseswithmembers,includedescriptorclasses class org.webrtc.** {

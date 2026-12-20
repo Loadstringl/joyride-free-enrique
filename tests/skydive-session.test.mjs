@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import timing from '../kernel/runtime/skydive/timing.json' with {type:'json'};
-import {channelOptions, offerBody, typedSession} from '../kernel/runtime/skydive/session.mjs';
+import {channelOptions, deferred, offerBody, typedSession} from '../kernel/runtime/skydive/session.mjs';
 
 const session = {id:'one'};
 const transport = {type:'webrtc', sdp:'test'};
@@ -23,7 +23,7 @@ function setup(commands = (_, report) => report({command_id:'one',status:'succee
 test('fresh offer has a pre-negotiated channel and carries no instruction, account or history', () => {
   assert.deepEqual(channelOptions, {id:0, negotiated:true});
   assert.deepEqual(offerBody({type:'offer', sdp:'test', instruction}), {
-    session:{type:'skydive',computer:{platform:'macos'}}, transport:{...transport,dcid:0}});
+    session:{type:'skydive',computer:{platform:'android'}}, transport:{...transport,dcid:0}});
   assert.throws(() => typedSession({instruction:'   '}), /instruction/);
   assert.throws(() => offerBody({type:'answer', sdp:'test'}), /offer/);
   for (const bad of [null, {session, transport:{...transport, dcid:1}},
@@ -212,7 +212,7 @@ test('a terminal update gets its own result before one close, then no more input
 });
 
 test('a close during input cannot publish a late result or start another gesture', async () => {
-  const pending = Promise.withResolvers();
+  const pending = deferred();
   const {client, receive, accept, sent, calls} = setup((_, report) => pending.promise.then(report));
   client.answer({session,transport});
   await receive(created);

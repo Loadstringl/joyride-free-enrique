@@ -46,7 +46,26 @@ internal object AccessibilityTree {
             val (node, depth) = stack.removeLast()
             visited++
             if (node.isPassword || SkydiveEditor.sensitive(node.inputType)) {
-                // Never inspect password fields or any child subtree inside them.
+                // Expose only a redacted sentinel so SafetyGate rejects input without reading secret text.
+                if (node.isVisibleToUser && out.length() < MAX_ELEMENTS) {
+                    out.put(
+                        JSONObject()
+                            .put("id", nextId++)
+                            .put("role", "PasswordField")
+                            .put("label", "Password field")
+                            .put("text", "")
+                            .put("desc", "")
+                            .put("x", captureWidth / 2)
+                            .put("y", captureHeight / 2)
+                            .put("w", 1)
+                            .put("h", 1)
+                            .put("clickable", false)
+                            .put("editable", node.isEditable)
+                            .put("scrollable", false)
+                            .put("focused", node.isFocused)
+                            .put("password", true)
+                    )
+                }
                 continue
             }
             if (node.isVisibleToUser) {
