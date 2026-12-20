@@ -1,8 +1,16 @@
-# Joyride 2.0 (Skydive UI + Free / BYOK Multi-Provider Android Agent)
+# ENRIQUE JOYRIDE FREE
 
-Built cleanly on top of MIT-licensed **Joyride** ([`fundotinc/joyride`](https://github.com/fundotinc/joyride)), keeping the exact **foil-pouch OpenGL unwrap opening**, setup flow, Joy animated orb, floating ink & pointer overlays, Home widget, Quick Settings tile, and optional ChatGPT Pro Skydive WebRTC support — while removing the ChatGPT Pro requirement so anyone can run with **free or own API keys**.
+Free, no-key Android phone-control AI built on the MIT-licensed Joyride 2.0 codebase. It keeps the exact foil-pouch OpenGL unwrap opening, setup flow, Joy orb, floating ink and pointer overlays, Home widget, Quick Settings tile, accessibility actions, voice, and optional ChatGPT Pro Skydive. The default provider is our free Enrique cloud AI; every original provider remains available.
 
-## Supported AI Backends
+## Default Free AI
+
+| Provider ID | Mode / Transport | Requirements |
+| :--- | :--- | :--- |
+| `enrique` | Free ENRIQUE cloud AI via `/v1/joyride/completions`, accessibility-tree control, dynamic ntfy URL discovery | No key, no sign-in |
+
+The Enrique AI is explicitly instructed that it is an Android phone-control agent inside the Joyride accessibility bridge, not a text-only chatbot. User requests to operate the phone are answered with Joyride JSON actions.
+
+## Other Supported AI Backends
 
 | Provider ID | Mode / Transport | Requirements |
 | :--- | :--- | :--- |
@@ -21,6 +29,7 @@ Built cleanly on top of MIT-licensed **Joyride** ([`fundotinc/joyride`](https://
 
 - **Exact Joyride Opening & Overlays:** [`WelcomeView`](app/src/main/java/inc/fun/joyride/art/SetupViews.kt) foil pouch unwrap shader, [`SkydivePointer`](kernel/service/src/inc/fun/joyride/skydive/SkydivePointer.kt), [`SkydiveInk`](kernel/service/src/inc/fun/joyride/skydive/SkydiveInk.kt), [`StartWidget`](app/src/main/java/inc/fun/joyride/StartWidget.kt), [`StartTile`](app/src/main/java/inc/fun/joyride/StartTile.kt).
 - **Android 13+ Multi-Provider Runtime:** [`MultiProviderSession`](kernel/service/src/inc/fun/joyride/skydive/MultiProviderSession.kt) uses `AccessibilityService.takeScreenshot()` + [`AccessibilityTree`](kernel/service/src/inc/fun/joyride/skydive/AccessibilityTree.kt) (`#N` elements) + Android `SpeechRecognizer` & `TextToSpeech`, keeping keys encrypted with `AndroidKeyStore` AES-GCM in [`ProviderConfig`](app/src/main/java/inc/fun/joyride/ProviderConfig.kt).
+- **Free Cloud Endpoint:** the default `enrique` provider calls the free `/v1/joyride/completions` endpoint, discovers the current public URL from ntfy, and falls back to a baked-in URL.
 - **On-Device Safety Gate:** [`safety.mjs`](kernel/runtime/skydive/safety.mjs) blocks password/OTP typing and installer/permission packages, and triggers an interactive physical-tap [`SkydiveConfirmOverlay`](kernel/service/src/inc/fun/joyride/skydive/SkydiveConfirmOverlay.kt) before risky operations (`send`, `delete`, `pay`, `uninstall`).
 
 ## Test & Try Right Now in Termux / Node
@@ -28,15 +37,14 @@ Built cleanly on top of MIT-licensed **Joyride** ([`fundotinc/joyride`](https://
 ```sh
 node --test tests/*.test.mjs
 node scripts/try-brain.mjs --list
+node scripts/try-brain.mjs --provider enrique --prompt "打开设置"
 node scripts/try-brain.mjs --provider offline_demo --prompt "draw highlight"
 ```
 
-## Build APK (PC or GitHub Actions)
+## Build APK
 
-Termux on Android typically lacks the Android SDK / JDK. You can build the `.apk` either:
-1. **Automatically on GitHub:** Push this folder to GitHub — [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml) runs tests and outputs `joyride-open-debug-apk` cleanly on GitHub Actions!
-2. **Locally with JDK 21 + Android SDK 37:** Run `./gradlew testDebugUnitTest assembleDebug`.
+GitHub Actions runs tests and builds an installable APK: [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml). Locally with JDK 21 + Android SDK 37: `./gradlew testDebugUnitTest lintDebug assembleDebug`.
 
 ---
 
-MIT License. Based on Joyride (c) 2026 Thomas Dimson and contributors.
+ENRIQUE JOYRIDE FREE is based on Joyride (MIT), copyright 2026 Thomas Dimson and contributors.

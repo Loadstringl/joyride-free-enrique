@@ -32,7 +32,7 @@ internal class ProviderConfig(context: Context) {
     companion object {
         private const val KEY_ALIAS = "joyride.provider.keys"
         private const val GCM_TAG_BITS = 128
-        private const val ENRIQUE_ENDPOINT = "https://arbitrary-collapse-nuke-tenant.trycloudflare.com/v1/joyride/completions"
+        private const val ENRIQUE_ENDPOINT = "https://scsi-fly-expensive-sheep.trycloudflare.com/v1/joyride/completions"
         @Volatile private var cachedCloudEndpoint: String = ENRIQUE_ENDPOINT
 
         val CATALOG: List<Spec> = listOf(

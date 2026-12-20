@@ -1,5 +1,5 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name" translatable="false">Joyride 2.0</string>
+    <string name="app_name" translatable="false">ENRIQUE JOYRIDE FREE</string>
     <string name="skydive_access_title">Skydive isn\'t available on your account</string>
     <string name="skydive_access_detail">ChatGPT Skydive requires ChatGPT Pro in supported regions. Switch to Free Gemini, OpenRouter, Claude, DeepSeek, or Local Ollama below to keep using Joy without Pro.</string>
     <string name="switch_account">Switch account or provider</string>
@@ -7,7 +7,7 @@
     <string name="controls_wait">Connecting to Joyride Controls…</string>
     <string name="controls_timeout">Joyride Controls didn’t connect. Tap Start to try again.</string>
     <string name="controls_hint">Tap %1$s.\nBlocked? Return to Joyride.</string>
-    <string name="home_credit">Based on <a href="https://github.com/fundotinc/joyride">Joyride (MIT)</a> · Multi-provider Free &amp; BYOK Edition</string>
+    <string name="home_credit">ENRIQUE JOYRIDE FREE · Based on <a href="https://github.com/fundotinc/joyride">Joyride (MIT)</a></string>
     <string name="more_options">More options</string>
     <string name="ai_provider">AI Provider &amp; API Key</string>
     <string name="type_task">Type or run a task</string>
@@ -32,7 +32,7 @@
     <string name="access">During a session, Joyride reads the focused window, taps, swipes and edits text on your behalf. Screen sharing starts separately. Return to Joyride and tap Stop to end control.</string>
     <string name="meet_joy">Open the foil pouch to meet Joy</string>
     <string name="greeting">"Hi, I'm Joy."</string>
-    <string name="sharing_notice">Use the free Enrique cloud AI with no key, or any BYOK AI key (Gemini, OpenRouter, DeepSeek, Claude, OpenAI, Ollama) or ChatGPT Pro Skydive.</string>
+    <string name="sharing_notice">ENRIQUE JOYRIDE FREE controls your phone with the free Enrique cloud AI, no key needed. BYOK providers and ChatGPT Pro Skydive are still available.</string>
     <string name="provider_setup_title">I can run with any AI you pick</string>
     <string name="use_free_ai">Use free AI (no key)</string>
     <string name="sign_in_chatgpt">Sign in with ChatGPT (Pro)</string>

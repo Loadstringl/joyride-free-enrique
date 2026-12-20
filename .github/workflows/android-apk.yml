@@ -119,6 +119,6 @@ jobs:
           gh release create latest dist/joyride-free-enrique.apk dist/joyride-free-enrique.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Joyride Free Enrique (Latest Debug APK)" \
-            --notes "Full Joyride 2.0 feature set with free no-key Enrique cloud AI as the default provider; all original providers and ChatGPT Pro Skydive remain available." \
+            --title "ENRIQUE JOYRIDE FREE (Latest Debug APK)" \
+            --notes "ENRIQUE JOYRIDE FREE: full Joyride 2.0 feature set, free no-key Enrique cloud AI as the default phone-control agent, GitHub branding updated, all original providers and ChatGPT Pro Skydive remain available." \
             --latest
