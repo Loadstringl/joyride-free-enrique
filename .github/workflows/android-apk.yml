@@ -46,20 +46,24 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platforms;android-37.0" "build-tools;37.0.0" "platform-tools"
       - name: Decode Release Signing Keystore
-        if: env.HAS_SIGNING == 'true'
+        id: sign
         env:
-          HAS_SIGNING: ${{ secrets.SKYDROID_STORE_B64 != '' }}
           SKYDROID_STORE_B64: ${{ secrets.SKYDROID_STORE_B64 }}
         run: |
           set -euo pipefail
-          echo "$SKYDROID_STORE_B64" | base64 --decode > "$RUNNER_TEMP/joyride-release.p12"
-          echo "SKYDROID_STORE=$RUNNER_TEMP/joyride-release.p12" >> "$GITHUB_ENV"
+          if [ -n "${SKYDROID_STORE_B64:-}" ]; then
+            echo "$SKYDROID_STORE_B64" | base64 --decode > "$RUNNER_TEMP/joyride-release.p12"
+            echo "SKYDROID_STORE=$RUNNER_TEMP/joyride-release.p12" >> "$GITHUB_ENV"
+            echo "has_signing=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_signing=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Run Unit Tests, Lint & Build Signed Release APK
         env:
           SKYDROID_PASSWORD: ${{ secrets.SKYDROID_PASSWORD }}
         run: |
           chmod +x gradlew
-          if [ -n "${SKYDROID_STORE:-}" ]; then
+          if [ "${{ steps.sign.outputs.has_signing }}" = "true" ]; then
             ./gradlew --no-daemon --stacktrace testDebugUnitTest testReleaseUnitTest lintRelease assembleRelease
             apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
             BADGING=$(aapt2 dump badging app/build/outputs/apk/release/app-release.apk)
@@ -73,14 +77,14 @@ jobs:
             ./gradlew --no-daemon --stacktrace testDebugUnitTest lintDebug assembleDebug
           fi
       - name: Upload Installable Signed Release APK Artifact
-        if: secrets.SKYDROID_STORE_B64 != ''
+        if: steps.sign.outputs.has_signing == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: joyride-2.0-release-apk
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
       - name: Publish Latest Release APK
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && secrets.SKYDROID_STORE_B64 != ''
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && steps.sign.outputs.has_signing == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
