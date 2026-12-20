@@ -507,3 +507,117 @@ test('Ollama omits Authorization header entirely when key is empty, blank, null,
   const withKey = kernelPrepareStep({ providerId: 'ollama', model: 'qwen2.5vl:7b', apiKey: 'secret-token' }, obs);
   assert.equal(withKey.request.headers.Authorization, 'Bearer secret-token');
 });
+
+test('Gemini Live conversation uses HTTPS Gemini REST SSE instead of wss:// endpoint', () => {
+  const conv = kernelPrepareStep(
+    { providerId: 'gemini_live', apiKey: 'AIza-live', stream: true },
+    { step: 1, task: 'hello how are you?' },
+  );
+  assert.equal(conv.mode, 'http');
+  assert.equal(conv.conversation, true);
+  assert.ok(conv.request.url.startsWith('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse'));
+  assert.equal(conv.request.headers['x-goog-api-key'], 'AIza-live');
+
+  const device = kernelPrepareStep({ providerId: 'gemini_live', apiKey: 'AIza-live' }, obs);
+  assert.equal(device.mode, 'gemini_live');
+  assert.ok(device.live.url.startsWith('wss://'));
+});
+
+test('Preparatory AI actions keep concrete type_text/send steps pending and verify >80 char clipped text', () => {
+  const noBoxObs = {
+    step: 2,
+    screenWidth: 540,
+    screenHeight: 1200,
+    foregroundPackage: 'com.whatsapp',
+    elements: [{ id: 7, role: 'TextView', label: 'Search chats', x: 240, y: 180, clickable: true }],
+  };
+  const state = createTaskState('Open WhatsApp and type "hello"', 'tsk_prep');
+  const openStep = kernelPrepareStep({ providerId: 'gemini' }, { ...obs, taskState: state });
+  assert.ok(openStep.taskState);
+  verifyStepOutcome(openStep.taskState, openStep.action, { ok: true, launchedPackage: 'com.whatsapp' }, obs, noBoxObs);
+  assert.equal(openStep.taskState.current_step, 2);
+
+  // Step 2 has no editable field yet, so AI taps search/chat row first.
+  const prep2 = kernelPrepareStep({ providerId: 'gemini' }, { ...noBoxObs, taskState: openStep.taskState });
+  assert.equal(prep2.mode, 'http');
+  const respTap = kernelProcessResponse(
+    { providerId: 'gemini' },
+    { candidates: [{ content: { parts: [{ text: JSON.stringify({ label: 'Opening chat', done: false, actions: [{ type: 'tap_element', element: 7 }] }) }] } }] },
+    { ...noBoxObs, taskState: openStep.taskState },
+  );
+  assert.equal(respTap.valid, true);
+  assert.ok(respTap.taskState);
+  const vTap = verifyStepOutcome(respTap.taskState, respTap.action, { ok: true }, noBoxObs, noBoxObs);
+  assert.equal(vTap.verified, true);
+  assert.equal(vTap.stepPending, true);
+  assert.equal(vTap.taskDone, false);
+  assert.equal(respTap.taskState.execution_status, TASK_STATUS.PENDING);
+  assert.equal(respTap.taskState.current_step, 2);
+
+  // Now the EditText appears, deterministic planner runs type_element cleanly without DUPLICATE_ACTION_ID.
+  const boxOpenObs = {
+    ...noBoxObs,
+    elements: [{ id: 8, role: 'EditText', label: 'Message', text: '', x: 240, y: 1050, editable: true, focused: true }],
+  };
+  const boxTypedObs = {
+    ...noBoxObs,
+    elements: [{ id: 8, role: 'EditText', label: 'Message', text: 'hello', x: 240, y: 1050, editable: true, focused: true }],
+  };
+  const detType = kernelPrepareStep({ providerId: 'gemini' }, { ...boxOpenObs, taskState: respTap.taskState });
+  assert.equal(detType.mode, 'steps');
+  assert.equal(detType.action.type, 'type_element');
+  const vDone = verifyStepOutcome(detType.taskState, detType.action, { ok: true, committed: true }, boxOpenObs, boxTypedObs);
+  assert.equal(vDone.verified, true);
+  assert.equal(vDone.taskDone, true);
+  assert.equal(detType.taskState.execution_status, TASK_STATUS.COMPLETED);
+
+  // Long (>80 char) text still verifies against 80-char clipped AccessibilityTree snapshot.
+  const longText = 'A'.repeat(110);
+  const longState = createTaskState(`type "${longText}"`, 'tsk_long');
+  const detLong = kernelPrepareStep({ providerId: 'gemini' }, { ...boxOpenObs, taskState: longState });
+  const vLong = verifyStepOutcome(
+    detLong.taskState,
+    detLong.action,
+    { ok: true, committed: true },
+    boxOpenObs,
+    { ...boxOpenObs, elements: [{ id: 8, role: 'EditText', text: longText.slice(0, 80), editable: true, focused: true }] },
+  );
+  assert.equal(vLong.verified, true);
+  assert.equal(vLong.taskDone, true);
+});
+
+test('Splits compound open + action clauses cleanly without swallowing task into app name', () => {
+  const ytSearch = parseOrderedTaskSteps('open youtube and search ayush bhandari');
+  assert.equal(ytSearch.length, 2);
+  assert.deepEqual(ytSearch[0], { kind: 'open_app', app: 'youtube', action: { type: 'open_app', app: 'youtube' } });
+  assert.equal(ytSearch[1].kind, 'ai_subgoal');
+  assert.equal(ytSearch[1].prompt, 'search ayush bhandari');
+
+  const ytToPlay = parseOrderedTaskSteps('open YouTube to play music');
+  assert.equal(ytToPlay.length, 2);
+  assert.equal(ytToPlay[0].app, 'YouTube');
+  assert.equal(ytToPlay[1].kind, 'ai_subgoal');
+
+  const realApp = parseOrderedTaskSteps('open Link to Windows');
+  assert.equal(realApp.length, 1);
+  assert.equal(realApp[0].app, 'Link to Windows');
+});
+
+test('Safety prompt deduplicates element labels and offline type_element waits 360ms before typing', () => {
+  const obsConfirm = {
+    foregroundPackage: 'com.android.chrome',
+    screenWidth: 1080,
+    screenHeight: 2408,
+    elements: [
+      { id: 1, role: 'EditText', label: 'box', text: '', x: 200, y: 300, editable: true, focused: false },
+      { id: 2, role: 'Button', label: 'Delete', text: 'Delete', desc: '', x: 200, y: 420, clickable: true },
+    ],
+  };
+  const delOut = kernelPrepareStep({ providerId: 'offline_demo' }, { ...obsConfirm, task: 'tap Delete' });
+  assert.equal(delOut.result.requiresConfirm?.verdict, 'confirm');
+  assert.equal(delOut.result.requiresConfirm?.reason, 'Confirm: tap element "Delete"');
+
+  const typeOut = kernelPrepareStep({ providerId: 'offline_demo' }, { ...obsConfirm, task: 'type hello' });
+  const waitStep = typeOut.result.steps.find(s => s.kind === 'wait');
+  assert.equal(waitStep?.ms, 360);
+});

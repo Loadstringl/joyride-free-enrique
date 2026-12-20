@@ -10,6 +10,7 @@ export const TASK_STATUS = Object.freeze({
 });
 
 export const MAX_STEP_RETRIES = 2;
+export const MAX_STEP_SUB_ACTIONS = 5;
 
 let nextTaskSeq = 0;
 
@@ -30,11 +31,14 @@ export function parseOrderedTaskSteps(taskText) {
   const raw = String(taskText || '').trim();
   if (!raw) return [];
   // Split numbered lists ("1. Open X. 2. Type Y."), newlines, semicolons, and sequential connectors.
+  const actionVerbHead = 'open|launch|start|type|write|enter|press|tap|click|send|scroll|search|find|play|watch|check|call|message|msg|turn|enable|disable|close|clear|draw|circle|highlight|read|reply|ask|tell|look|navigate|browse|show|select|choose|delete|remove|go\\s+(?:back|home|to)';
+  const commaVerbRe = new RegExp(`,\\s*(?=(?:${actionVerbHead})\\b)`, 'gi');
+  const andVerbRe = new RegExp(`\\s+\\band\\b\\s+(?=(?:${actionVerbHead})\\b)`, 'gi');
   const normalized = raw
     .replace(/(?:^|\s)\d+[.)]\s*/g, '\n')
     .replace(/\s*(?:;|->|=>|\bthen\b|\band\s+then\b|\bphir\b|\baur\b)\s*/gi, '\n')
-    .replace(/,\s*(?=(?:open|launch|start|type|write|enter|press|tap|click|send|scroll|go\s+back|go\s+home)\b)/gi, '\n')
-    .replace(/\s+\band\b\s+(?=(?:open|launch|start|type|write|enter|press|tap|click|send|scroll|go\s+back|go\s+home)\b)/gi, '\n');
+    .replace(commaVerbRe, '\n')
+    .replace(andVerbRe, '\n');
 
   const clauses = normalized
     .split(/\n+/)
@@ -46,7 +50,15 @@ export function parseOrderedTaskSteps(taskText) {
     const low = clause.toLowerCase();
     const openM = /^(?:open|launch|start)\s+(.+)$/i.exec(clause) || /^(.+?)\s+(?:kholo|chalao|open(?:\s+karo)?)$/i.exec(clause);
     if (openM) {
-      const app = openM[1].trim().replace(/^["']|["']$/g, '').replace(/\s+(?:app|only|please|now)$/gi, '');
+      let app = openM[1].trim().replace(/^["']|["']$/g, '').replace(/\s+(?:app|only|please|now)$/gi, '');
+      const splitTrailing = /^(.+?)\s+(?:and\s+|to\s+(?=(?:search|find|play|watch|check|browse|navigate|open|type|write|tap|click|send|scroll|read|reply|ask|tell|look|show|go)\b))(.+)$/i.exec(app);
+      if (splitTrailing) {
+        app = splitTrailing[1].trim().replace(/^["']|["']$/g, '').replace(/\s+(?:app|only|please|now)$/gi, '');
+        const trailing = splitTrailing[2].trim();
+        if (app) steps.push({ kind: 'open_app', app, action: { type: 'open_app', app } });
+        if (trailing) steps.push(...parseOrderedTaskSteps(trailing));
+        continue;
+      }
       steps.push({ kind: 'open_app', app, action: { type: 'open_app', app } });
       continue;
     }
@@ -105,6 +117,7 @@ export function createTaskState(taskText, taskId = null) {
       execution_status: TASK_STATUS.PENDING,
       action_result: null,
       retry_count: 0,
+      sub_action_count: 0,
     }));
   const firstOpen = steps.find(s => s.kind === 'open_app');
   return {
@@ -194,7 +207,8 @@ export function guardActionExecution(taskState, action, observation = {}) {
     }
   }
 
-  const execActionId = `${active.action_id}_r${active.retry_count}`;
+  const sub = active.sub_action_count || 0;
+  const execActionId = sub > 0 ? `${active.action_id}_a${sub}_r${active.retry_count}` : `${active.action_id}_r${active.retry_count}`;
   if (taskState.executed_action_ids.includes(execActionId)) {
     return { allowed: false, code: 'DUPLICATE_ACTION_ID', reason: `Duplicate action_id ${execActionId}` };
   }
@@ -223,6 +237,20 @@ function isSendTarget(action, elements = []) {
     if (/\b(?:send|submit)\b/i.test(elText) && !/\b(?:resend|feedback)\b/i.test(elText)) return true;
   }
   return false;
+}
+
+function stepGoalSatisfiedByAction(active, action, beforeEls = []) {
+  const t = String(action?.type || '').toLowerCase();
+  switch (active?.kind) {
+    case 'open_app': return t === 'open_app';
+    case 'type_text': return t === 'type' || t === 'type_element';
+    case 'send': return (t === 'tap' || t === 'click' || t === 'tap_element') && isSendTarget(action, beforeEls);
+    case 'tap_target': return t === 'tap' || t === 'click' || t === 'tap_element';
+    case 'key': return t === 'key';
+    case 'scroll': return t === 'scroll' || t === 'swipe' || t === 'drag';
+    case 'ai_subgoal': return false;
+    default: return true;
+  }
 }
 
 export function verifyStepOutcome(taskState, action, execOutcome = {}, beforeObs = {}, afterObs = {}) {
@@ -271,7 +299,12 @@ export function verifyStepOutcome(taskState, action, execOutcome = {}, beforeObs
     }
   } else if (action?.type === 'type' || action?.type === 'type_element') {
     const targetText = String(action.text || '').trim();
-    const typedObserved = afterEls.some(e => e.editable && String(e.text || '').includes(targetText));
+    const matchProbe = targetText.length > 75 ? targetText.slice(0, 70) : targetText;
+    const typedObserved = afterEls.some(e => {
+      if (!e.editable) return false;
+      const actual = String(e.text || '');
+      return actual.includes(targetText) || (targetText.length > 75 && execOutcome.committed && actual.includes(matchProbe));
+    });
     const verifiedPkg = taskState.target_app ? taskState.opened_packages?.[normalizeAppToken(taskState.target_app)] : '';
     const sameApp = !verifiedPkg || !afterPkg || afterPkg === verifiedPkg;
     if (typedObserved && sameApp) {
@@ -310,6 +343,22 @@ export function verifyStepOutcome(taskState, action, execOutcome = {}, beforeObs
   if (verified) {
     if (!taskState.executed_action_ids.includes(execId)) {
       taskState.executed_action_ids.push(execId);
+    }
+    if (active.kind !== 'ai_subgoal' && !execOutcome.alreadySatisfied && !stepGoalSatisfiedByAction(active, action, beforeEls)) {
+      if ((active.sub_action_count || 0) >= MAX_STEP_SUB_ACTIONS) {
+        const msg = `Could not finish "${active.kind}" within ${MAX_STEP_SUB_ACTIONS} preparatory actions`;
+        active.execution_status = TASK_STATUS.FAILED;
+        active.action_result = msg;
+        taskState.execution_status = TASK_STATUS.FAILED;
+        taskState.action_result = msg;
+        return { verified: false, canRetry: false, status: TASK_STATUS.FAILED, reason: msg };
+      }
+      active.sub_action_count = (active.sub_action_count || 0) + 1;
+      active.execution_status = TASK_STATUS.PENDING;
+      active.action_result = execOutcome.message || 'Preparatory step completed';
+      taskState.execution_status = TASK_STATUS.PENDING;
+      taskState.action_result = active.action_result;
+      return { verified: true, canRetry: false, taskDone: false, stepPending: true, status: TASK_STATUS.PENDING, reason: active.action_result };
     }
     active.execution_status = TASK_STATUS.COMPLETED;
     active.action_result = execOutcome.message || 'Verified';
@@ -490,6 +539,7 @@ export function kernelPrepareStep(config, observation) {
         alreadySatisfied: det.alreadySatisfied,
         action_id: det.action_id,
         action: det.action,
+        taskState: observation.taskState,
         result: det.result,
       };
     }
@@ -669,7 +719,7 @@ export function kernelProcessResponse(config, rawPayload, observation) {
   });
   return {
     valid: true,
-    ...(guardedMeta ? { guarded: true, action_id: guardedMeta.action_id, alreadySatisfied: guardedMeta.alreadySatisfied, action: guardedMeta.action } : {}),
+    ...(guardedMeta ? { guarded: true, action_id: guardedMeta.action_id, alreadySatisfied: guardedMeta.alreadySatisfied, action: guardedMeta.action, taskState: observation.taskState } : {}),
     ...planToAndroidSteps(cleanPlan, observation, safety),
     thought: cleanPlan.thought,
     label: cleanPlan.label,

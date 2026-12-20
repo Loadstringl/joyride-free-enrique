@@ -15,6 +15,7 @@ import android.speech.tts.TextToSpeech
 import android.util.Base64
 import android.util.Log
 import android.view.Display
+import android.view.accessibility.AccessibilityWindowInfo
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.function
 import inc.`fun`.joyride.ProviderConfig
@@ -167,9 +168,16 @@ internal class MultiProviderSession(
         }
 
     fun interrupt() {
+        if (confirmOverlay.isShowing) return
         activeJob?.cancel()
         busy = false
         confirmOverlay.cancel()
+        main.post {
+            tts?.stop()
+            if (closed) return@post
+            if (initialTask.isEmpty() && voiceLoop) listenNextVoiceTurn()
+            else if (initialTask.isNotEmpty()) owner.end("Stopped by touch")
+        }
     }
 
     private fun launchTask(taskText: String) {
@@ -180,7 +188,7 @@ internal class MultiProviderSession(
             if (!closed && initialTask.isEmpty() && voiceLoop) {
                 delay(450)
                 main.post { if (!closed) listenNextVoiceTurn() }
-            } else if (!closed && initialTask.isNotEmpty()) {
+            } else if (!closed) {
                 val failure = lastFailureReason
                 val waitMs = when {
                     failure != null -> 2500L
@@ -300,7 +308,7 @@ internal class MultiProviderSession(
                 JSONObject().put("task", task).put("taskId", taskId),
             )
             val isOffline = activeConfig.optString("providerId") == "offline_demo"
-            val maxSteps = if (isOffline) taskState.optInt("total_steps", 1).coerceIn(1, 8) else 16
+            val maxSteps = if (isOffline) (taskState.optInt("total_steps", 1) * 3).coerceIn(2, 16) else 16
             var repairAttempts = 0
 
             // Wait briefly on step 1 for GLOBAL_ACTION_HOME transition so we don't snapshot Joyride's closing window.
@@ -353,9 +361,12 @@ internal class MultiProviderSession(
                 }
 
                 var responseObj = when (prepared.getString("mode")) {
-                    "steps" -> prepared.getJSONObject("result").also { res ->
-                        if (prepared.has("action")) res.put("_action", prepared.getJSONObject("action"))
-                        res.put("_alreadySatisfied", prepared.optBoolean("alreadySatisfied", false))
+                    "steps" -> {
+                        prepared.optJSONObject("taskState")?.let { taskState = it }
+                        prepared.getJSONObject("result").also { res ->
+                            if (prepared.has("action")) res.put("_action", prepared.getJSONObject("action"))
+                            res.put("_alreadySatisfied", prepared.optBoolean("alreadySatisfied", false))
+                        }
                     }
                     "http" -> {
                         val pid = activeConfig.optString("providerId")
@@ -368,7 +379,7 @@ internal class MultiProviderSession(
                                 .put("config", activeConfig)
                                 .put("rawPayload", rawBody)
                                 .put("observation", activeObs),
-                        )
+                        ).also { it.optJSONObject("taskState")?.let { ts -> taskState = ts } }
                     }
                     "gemini_live" -> {
                         owner.showBanner("Connecting Gemini Live (${activeModelShort()})...")
@@ -379,7 +390,7 @@ internal class MultiProviderSession(
                                 .put("config", activeConfig)
                                 .put("rawPayload", rawLive)
                                 .put("observation", activeObs),
-                        )
+                        ).also { it.optJSONObject("taskState")?.let { ts -> taskState = ts } }
                     }
                     else -> error("Unsupported runner mode")
                 }
@@ -400,15 +411,19 @@ internal class MultiProviderSession(
                             "prepareStep",
                             JSONObject().put("config", activeConfig).put("observation", repairObs),
                         )
-                        if (repairPrep.optString("mode") == "http") {
-                            val repairRaw = postHttpWithModelFallback(repairPrep.getJSONObject("request"), repairObs, false)
+                        val repairRaw = when (repairPrep.optString("mode")) {
+                            "http" -> postHttpWithModelFallback(repairPrep.getJSONObject("request"), repairObs, false)
+                            "gemini_live" -> queryGeminiLiveWithFallback(repairPrep.getJSONObject("live"), repairObs)
+                            else -> null
+                        }
+                        if (repairRaw != null) {
                             responseObj = callKernel(
                                 "processResponse",
                                 JSONObject()
                                     .put("config", activeConfig)
                                     .put("rawPayload", repairRaw)
                                     .put("observation", repairObs),
-                            )
+                            ).also { it.optJSONObject("taskState")?.let { ts -> taskState = ts } }
                         }
                     }
                 }
@@ -861,6 +876,10 @@ internal class MultiProviderSession(
         }
     }
 
+    // Guard against AOSP org.json.JSONObject returning literal "null" when a key maps to JSONObject.NULL.
+    private fun JSONObject.nonNullString(key: String): String =
+        if (isNull(key)) "" else optString(key, "")
+
     private fun extractSseDelta(rawJson: String): String {
         val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return ""
         // Gemini SSE format
@@ -870,20 +889,20 @@ internal class MultiProviderSession(
             return buildString {
                 for (i in 0 until parts.length()) {
                     val p = parts.optJSONObject(i) ?: continue
-                    if (!p.optBoolean("thought", false)) append(p.optString("text"))
+                    if (!p.optBoolean("thought", false)) append(p.nonNullString("text"))
                 }
             }
         }
         // Anthropic SSE format
-        if (obj.optString("type") == "content_block_delta") {
+        if (obj.nonNullString("type") == "content_block_delta") {
             val d = obj.optJSONObject("delta")
-            if (d?.optString("type") == "text_delta") return d.optString("text")
+            if (d?.nonNullString("type") == "text_delta") return d.nonNullString("text")
         }
         // OpenAI / OpenRouter / Groq / DeepSeek / Ollama SSE format
         val choice = obj.optJSONArray("choices")?.optJSONObject(0)
-        val deltaText = choice?.optJSONObject("delta")?.optString("content").orEmpty()
+        val deltaText = choice?.optJSONObject("delta")?.nonNullString("content").orEmpty()
         if (deltaText.isNotEmpty()) return deltaText
-        return choice?.optJSONObject("message")?.optString("content").orEmpty()
+        return choice?.optJSONObject("message")?.nonNullString("content").orEmpty()
     }
 
     private suspend fun postHttp(
@@ -924,6 +943,7 @@ internal class MultiProviderSession(
             if (req.optBoolean("stream", false) || contentType.contains("text/event-stream")) {
                 val acc = StringBuilder()
                 val rawFallback = StringBuilder()
+                var sseErrorPayload: String? = null
                 var sawSse = contentType.contains("text/event-stream")
                 var ttftMs = -1L
                 var lastBannerUpdateMs = 0L
@@ -952,12 +972,20 @@ internal class MultiProviderSession(
                                     owner.showBanner(acc.toString().take(140))
                                 }
                             }
+                        } else if (payload.contains("\"error\"")) {
+                            val parsedErr = runCatching { JSONObject(payload) }.getOrNull()
+                            if (parsedErr != null && !parsedErr.isNull("error")) sseErrorPayload = payload
                         }
                     }
                 }
                 val totalMs = (System.nanoTime() - t0) / 1_000_000L
                 Log.i("Joyride", "API stream: ttft=${if (ttftMs < 0) totalMs else ttftMs}ms total=${totalMs}ms")
-                if (!sawSse && rawFallback.isNotEmpty()) rawFallback.toString()
+                if (acc.isEmpty() && sseErrorPayload != null) {
+                    val errPayload = sseErrorPayload!!
+                    val errCode = runCatching { JSONObject(errPayload).optJSONObject("error")?.optInt("code", 0) ?: 0 }.getOrDefault(0)
+                    if (errCode >= 400) throw HttpStatusException(errCode, errPayload, "HTTP $errCode: ${errPayload.take(180)}")
+                    errPayload
+                } else if (!sawSse && rawFallback.isNotEmpty()) rawFallback.toString()
                 else JSONObject().put("streamedText", acc.toString()).toString()
             } else {
                 val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
@@ -972,15 +1000,20 @@ internal class MultiProviderSession(
 
     private suspend fun queryGeminiLive(live: JSONObject, obs: JSONObject): String = withContext(Dispatchers.IO) {
         val sock = liveSocket ?: GeminiLiveSocket().also { s ->
-            val hObj = live.getJSONObject("headers")
-            val headers = buildMap { for (k in hObj.keys()) put(k, hObj.getString(k)) }
-            s.connect(live.getString("url"), headers)
-            s.sendText(live.getJSONObject("setupMessage").toString())
-            // Consume setupComplete ack.
-            val ack = s.readJsonMessage() ?: error(s.closeReason ?: "Gemini Live closed during setup")
-            if (ack.has("error")) error(ack.optJSONObject("error")?.optString("message") ?: "Gemini Live setup rejected")
-            liveSocket = s
-            liveReady = true
+            try {
+                val hObj = live.getJSONObject("headers")
+                val headers = buildMap { for (k in hObj.keys()) put(k, hObj.getString(k)) }
+                s.connect(live.getString("url"), headers)
+                s.sendText(live.getJSONObject("setupMessage").toString())
+                // Consume setupComplete ack.
+                val ack = s.readJsonMessage() ?: error(s.closeReason ?: "Gemini Live closed during setup")
+                if (ack.has("error")) error(ack.optJSONObject("error")?.nonNullString("message")?.ifEmpty { null } ?: "Gemini Live setup rejected")
+                liveSocket = s
+                liveReady = true
+            } catch (e: Throwable) {
+                runCatching { s.close() }
+                throw e
+            }
         }
         if (!liveReady) error("Gemini Live not ready")
 
@@ -1010,7 +1043,7 @@ internal class MultiProviderSession(
             val mParts = modelTurn?.optJSONArray("parts")
             if (mParts != null) {
                 for (i in 0 until mParts.length()) {
-                    val t = mParts.getJSONObject(i).optString("text")
+                    val t = mParts.getJSONObject(i).nonNullString("text")
                     if (t.isNotEmpty()) collected.append(t)
                 }
             }
@@ -1145,7 +1178,9 @@ internal class MultiProviderSession(
         }
 
     private suspend fun currentForegroundPackage(): String = withContext(Dispatchers.Main) {
-        ax.windows.firstOrNull { it.isFocused }?.root?.packageName?.toString().orEmpty()
+        val win = ax.windows.firstOrNull { it.isFocused && it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            ?: ax.windows.firstOrNull { it.isActive && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        win?.root?.packageName?.toString().orEmpty()
     }
 
     private suspend fun waitForForegroundPackage(expectedPkg: String, timeoutMs: Long = 4_500L): Boolean {
@@ -1187,7 +1222,7 @@ internal class MultiProviderSession(
         }
         val launch = pm.getLaunchIntentForPackage(pkg) ?: return LaunchOutcome.NotFound(query)
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        owner.startActivity(launch)
+        ax.startActivity(launch)
         val verified = waitForForegroundPackage(pkg, 4_500L)
         return LaunchOutcome.Launched(label, pkg, verified)
     }

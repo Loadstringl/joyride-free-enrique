@@ -10,6 +10,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
 import android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -26,6 +27,8 @@ internal class SkydiveConfirmOverlay(private val ax: SkydiveWindows) {
     private val main = Handler(Looper.getMainLooper())
     private var currentView: View? = null
     private var pendingDecision: CompletableDeferred<Boolean>? = null
+    @Volatile var isShowing: Boolean = false
+        private set
 
     private fun dp(context: Context, value: Int) =
         (context.resources.displayMetrics.density * value).toInt()
@@ -104,6 +107,9 @@ internal class SkydiveConfirmOverlay(private val ax: SkydiveWindows) {
         })
         panel.addView(row)
 
+        val topInset = wm.maximumWindowMetrics.windowInsets
+            .getInsetsIgnoringVisibility(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout())
+            .top
         val params = WindowManager.LayoutParams(
             WRAP_CONTENT,
             WRAP_CONTENT,
@@ -112,11 +118,16 @@ internal class SkydiveConfirmOverlay(private val ax: SkydiveWindows) {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(ax, 64)
+            // Position cleanly below SkydiveOverlays status pill (dp(6..46) + padding) to prevent overlap.
+            y = topInset + dp(ax, 76)
             layoutInDisplayCutoutMode = LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
         currentView = panel
-        runCatching { wm.addView(panel, params) }.onFailure { deferred.complete(false) }
+        isShowing = true
+        runCatching { wm.addView(panel, params) }.onFailure {
+            isShowing = false
+            deferred.complete(false)
+        }
 
         // Default fail-closed: timeout denies instead of approving.
         main.postDelayed({
@@ -137,6 +148,7 @@ internal class SkydiveConfirmOverlay(private val ax: SkydiveWindows) {
     private fun dismiss() {
         main.removeCallbacksAndMessages(null)
         pendingDecision = null
+        isShowing = false
         val v = currentView ?: return
         currentView = null
         if (v.parent != null) runCatching { wm.removeViewImmediate(v) }

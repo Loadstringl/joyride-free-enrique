@@ -274,6 +274,7 @@ internal object ProviderDialog {
                 if (selected.id == "chatgpt_skydive") {
                     config.activeProviderId = "chatgpt_skydive"
                     config.confirmationsEnabled = confirmBox.isChecked
+                    config.voiceLoopEnabled = voiceBox.isChecked
                     dialog.dismiss()
                     if (chatSignedIn) onSaved(selected) else onSignInChatGpt()
                     return@setOnClickListener

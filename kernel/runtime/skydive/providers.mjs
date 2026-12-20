@@ -295,9 +295,15 @@ export function buildProviderRequest(config, observation) {
     throw Error(`Provider "${meta.id}" does not use REST request building`);
   }
 
-  if (meta.kind === 'gemini') {
-    const base = normalizedEndpoint(config?.baseUrl || meta.baseUrl);
-    const modelSlug = model.startsWith('models/') ? model.slice(7) : model;
+  if (meta.kind === 'gemini' || meta.kind === 'gemini_live') {
+    const rawBase = normalizedEndpoint(config?.baseUrl || meta.baseUrl);
+    const base = meta.kind === 'gemini_live' && (/^wss?:\/\//i.test(rawBase) || /BidiGenerateContent/i.test(rawBase))
+      ? PROVIDER_CATALOG.gemini.baseUrl
+      : rawBase;
+    const rawSlug = model.startsWith('models/') ? model.slice(7) : model;
+    const modelSlug = meta.kind === 'gemini_live' && /live|native-audio/i.test(rawSlug)
+      ? PROVIDER_CATALOG.gemini.defaultModel
+      : rawSlug;
     const url = stream
       ? `${base}/models/${encodeURIComponent(modelSlug)}:streamGenerateContent?alt=sse`
       : `${base}/models/${encodeURIComponent(modelSlug)}:generateContent`;
@@ -905,7 +911,8 @@ export function planToAndroidSteps(plan, observation, safetyResult) {
       if (action.element != null) {
         const pt = resolveElementPoint(action, elements, frame);
         steps.push({ kind: 'click', x: pt.x, y: pt.y, button: 'left', count: 1 });
-        steps.push({ kind: 'wait', ms: 160 });
+        // Give WebView/IME hosts enough time to focus the input and start InputConnection before typing.
+        steps.push({ kind: 'wait', ms: 360 });
       }
       steps.push({ kind: 'type_text', text: String(action.text || '') });
     } else if (type === 'swipe' || type === 'drag') {

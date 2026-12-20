@@ -21,7 +21,9 @@ internal object AccessibilityTree {
         captureHeight: Int,
     ): Pair<String, JSONArray> {
         val out = JSONArray()
-        val window = ax.windows.firstOrNull { it.isFocused } ?: return "" to out
+        val window = ax.windows.firstOrNull { it.isFocused && it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            ?: ax.windows.firstOrNull { it.isActive && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            ?: return "" to out
         val root = window.root ?: return "" to out
         val pkg = root.packageName?.toString().orEmpty()
         if (pkg.isEmpty() || pkg == ownPackage) return pkg to out
@@ -71,11 +73,12 @@ internal object AccessibilityTree {
             if (node.isVisibleToUser) {
                 node.getBoundsInScreen(rect)
                 if (!rect.isEmpty && rect.intersect(screen)) {
-                    val label = node.text?.toString()?.take(80).orEmpty()
+                    val rawText = node.text?.toString()?.take(80).orEmpty()
+                    val actualText = if (node.isShowingHintText) "" else rawText
                     val desc = node.contentDescription?.toString()?.take(80).orEmpty()
                     val hint = node.hintText?.toString()?.take(60).orEmpty()
                     val actionable = node.isClickable || node.isEditable || node.isScrollable ||
-                        node.isLongClickable || label.isNotEmpty() || desc.isNotEmpty()
+                        node.isLongClickable || actualText.isNotEmpty() || desc.isNotEmpty()
                     if (actionable && rect.width() >= 4 && rect.height() >= 4) {
                         val role = node.className?.toString()?.substringAfterLast('.') ?: "View"
                         val cx = ((rect.centerX() - screen.left) * sx).toInt().coerceIn(0, captureWidth - 1)
@@ -86,8 +89,8 @@ internal object AccessibilityTree {
                             JSONObject()
                                 .put("id", nextId++)
                                 .put("role", role)
-                                .put("label", label.ifEmpty { desc.ifEmpty { hint } })
-                                .put("text", label)
+                                .put("label", actualText.ifEmpty { desc.ifEmpty { hint.ifEmpty { rawText } } })
+                                .put("text", actualText)
                                 .put("desc", desc)
                                 .put("x", cx)
                                 .put("y", cy)

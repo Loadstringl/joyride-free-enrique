@@ -24,6 +24,7 @@ import android.widget.*
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabsClient
 import inc.`fun`.joyride.art.*
@@ -39,6 +40,12 @@ class MainActivity : ComponentActivity() {
     // Only the state-checked loopback request can authenticate the user.
     private val authTab = AuthTabIntent.registerActivityResultLauncher(this) { result ->
         if (result.resultCode == AuthTabIntent.RESULT_CANCELED) cancelCallback?.invoke()
+    }
+    private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        onMicPermissionResult(granted)
+    }
+    private val screenCapture = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        onScreenCaptureResult(result.resultCode, result.data)
     }
     private enum class Page { WELCOME, SIGN_IN, ACCESS, HOME }
     private val login by lazy { ChatLogin(applicationContext) }
@@ -73,8 +80,8 @@ class MainActivity : ComponentActivity() {
     private var popup: PopupMenu? = null
     private var dialog: AlertDialog? = null
 
-    override fun onCreate(state: Bundle?) {
-        super.onCreate(state)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
         container = ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
@@ -89,14 +96,14 @@ class MainActivity : ComponentActivity() {
         pages = FrameLayout(this)
         container.addView(pages, MATCH_PARENT, MATCH_PARENT)
         setContentView(container)
-        unwrapped = state?.getBoolean("unwrapped") == true
-        awaitingLogin = state?.getBoolean("awaitingLogin") ?: signing
-        accessStep = state?.getString("accessStep")?.let(AccessStep::valueOf) ?: AccessStep.INTRO
-        pendingStart = state?.getBoolean("pendingStart") == true
-        controlsWait.deadline = state?.getLong("controlsDeadline") ?: 0L
-        accessDenied = state?.getBoolean("accessDenied") == true
-        widgetStart = state?.getBoolean("widgetStart") ?: isWidgetStart(intent)
-        val saved = state?.getString("page")?.let(Page::valueOf)
+        unwrapped = savedInstanceState?.getBoolean("unwrapped") == true
+        awaitingLogin = savedInstanceState?.getBoolean("awaitingLogin") ?: signing
+        accessStep = savedInstanceState?.getString("accessStep")?.let(AccessStep::valueOf) ?: AccessStep.INTRO
+        pendingStart = savedInstanceState?.getBoolean("pendingStart") == true
+        controlsWait.deadline = savedInstanceState?.getLong("controlsDeadline") ?: 0L
+        accessDenied = savedInstanceState?.getBoolean("accessDenied") == true
+        widgetStart = savedInstanceState?.getBoolean("widgetStart") ?: isWidgetStart(intent)
+        val saved = savedInstanceState?.getString("page")?.let(Page::valueOf)
         show(when {
             live -> Page.HOME
             saved != null -> saved
@@ -107,16 +114,16 @@ class MainActivity : ComponentActivity() {
         })
     }
 
-    override fun onSaveInstanceState(out: Bundle) {
-        super.onSaveInstanceState(out)
-        out.putString("page", page.name)
-        out.putBoolean("unwrapped", (current as? WelcomeView)?.unwrapped ?: unwrapped)
-        out.putBoolean("awaitingLogin", awaitingLogin)
-        out.putString("accessStep", accessStep.name)
-        out.putBoolean("accessDenied", accessDenied)
-        out.putBoolean("widgetStart", widgetStart)
-        out.putBoolean("pendingStart", pendingStart)
-        out.putLong("controlsDeadline", controlsWait.deadline)
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("page", page.name)
+        outState.putBoolean("unwrapped", (current as? WelcomeView)?.unwrapped ?: unwrapped)
+        outState.putBoolean("awaitingLogin", awaitingLogin)
+        outState.putString("accessStep", accessStep.name)
+        outState.putBoolean("accessDenied", accessDenied)
+        outState.putBoolean("widgetStart", widgetStart)
+        outState.putBoolean("pendingStart", pendingStart)
+        outState.putLong("controlsDeadline", controlsWait.deadline)
     }
 
     private fun show(next: Page, rebuild: Boolean = false) {
@@ -544,7 +551,7 @@ class MainActivity : ComponentActivity() {
         if (pendingTask.isEmpty() && providers.voiceLoopEnabled &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
         ) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
+            micPermission.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
         launchMultiProviderForeground()
@@ -568,7 +575,7 @@ class MainActivity : ComponentActivity() {
 
     private fun requestVoicePermissions() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
+            micPermission.launch(Manifest.permission.RECORD_AUDIO)
         else share()
     }
 
@@ -579,14 +586,13 @@ class MainActivity : ComponentActivity() {
         } else {
             manager.createScreenCaptureIntent()
         }
-        startActivityForResult(prompt, SCREEN)
+        screenCapture.launch(prompt)
     }
 
-    override fun onRequestPermissionsResult(code: Int, names: Array<String>, grants: IntArray) {
-        super.onRequestPermissionsResult(code, names, grants)
-        if (code != MICROPHONE || !pendingStart) return
+    private fun onMicPermissionResult(granted: Boolean) {
+        if (!pendingStart) return
         if (!useProSkydive) {
-            if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            if (granted) {
                 launchMultiProviderForeground()
             } else {
                 pendingStart = false
@@ -596,7 +602,7 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) share()
+        if (granted) share()
         else {
             pendingStart = false
             message = "Allow microphone access to start a voice session."
@@ -604,11 +610,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
-        super.onActivityResult(code, result, data)
-        if (code != SCREEN || !pendingStart) return
+    private fun onScreenCaptureResult(resultCode: Int, data: Intent?) {
+        if (!pendingStart) return
         pendingStart = false
-        if (result == RESULT_OK && data != null && login.signedIn && !live) {
+        if (resultCode == RESULT_OK && data != null && login.signedIn && !live) {
             if (!connected) message = getString(R.string.controls_timeout)
             else startForegroundService(Intent(this, SkydiveForeground::class.java)
                 .putExtra("projection", data).putExtra("task", ""))
@@ -657,8 +662,6 @@ class MainActivity : ComponentActivity() {
             return enabled?.split(':')?.any { ComponentName.unflattenFromString(it) == service } == true
         }
 
-        private const val MICROPHONE = 1
-        private const val SCREEN = 2
         private val visible = MutableStateFlow<MainActivity?>(null)
         private val loginScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("ChatGPT sign-in"))
         private const val RETURN_TIMEOUT_MS = 180_000L

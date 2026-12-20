@@ -46,7 +46,7 @@ internal object SkydiveEditor {
             }
             return true
         }
-        val node = ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        val node = ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: target.editor ?: return false
         if (!node.refresh() || node.windowId != target.id || !node.isEnabled || !node.isFocused ||
             !node.isEditable || node.isPassword || sensitive(node.inputType)) return false
         val ime = ax.inputMethod
@@ -66,10 +66,11 @@ internal object SkydiveEditor {
                 connection.commitText(text, 1, null)
                 return true
             }
-            // Editors without an IME can still implement ACTION_SET_TEXT. Never
-            // replace unknown or truncated content when selection isn't available.
-            if (start < 0 || end > existing.length || (node.text == null && end != 0)) return false
-            val result = existing.replaceRange(start, end, text)
+            // Newly focused WebView/Compose fields often report selection=-1 while empty;
+            // allow ACTION_SET_TEXT when there is no existing text to lose and require_selection is unset.
+            val emptyWithoutSelection = !params.optBoolean("require_selection") && existing.isEmpty() && start < 0
+            if (!emptyWithoutSelection && (start < 0 || end > existing.length || (node.text == null && end != 0))) return false
+            val result = if (emptyWithoutSelection) text else existing.replaceRange(start, end, text)
             val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, result)
             })

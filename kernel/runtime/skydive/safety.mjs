@@ -58,7 +58,18 @@ export function safetyTargetLabel(action, elements = []) {
   if (action.element != null) {
     const hit = elements.find(e => e.id === Number(action.element));
     if (hit) {
-      return [hit.label, hit.text, hit.desc, hit.role].filter(Boolean).join(' ').trim();
+      const parts = [];
+      const seen = new Set();
+      for (const raw of [hit.label, hit.text, hit.desc]) {
+        const val = String(raw || '').trim();
+        if (!val) continue;
+        const key = val.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        parts.push(val);
+      }
+      if (!parts.length && hit.role) parts.push(String(hit.role).trim());
+      return parts.join(' ').trim();
     }
   }
   return [action.label, action.target, action.app, action.key].filter(Boolean).join(' ').trim();
