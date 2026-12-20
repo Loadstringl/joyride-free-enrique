@@ -83,6 +83,13 @@ jobs:
           name: joyride-2.0-release-apk
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+      - name: Upload Installable Debug APK Artifact
+        if: steps.sign.outputs.has_signing != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: joyride-free-enrique-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
       - name: Publish Latest Release APK
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && steps.sign.outputs.has_signing == 'true'
         env:
@@ -98,4 +105,20 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "Joyride 2.0 (Latest Signed Release)" \
             --notes "Signed non-debuggable Release APK (inc.fun.joyride, ARM64, Android 13+, R8 minified). Supports Gemini, Gemini Live, OpenRouter Free, Claude, OpenAI API, DeepSeek, Groq, Local Ollama, Offline Demo & ChatGPT Pro." \
+            --latest
+      - name: Publish Latest Debug APK
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && steps.sign.outputs.has_signing != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/joyride-free-enrique.apk
+          (cd dist && sha256sum joyride-free-enrique.apk > joyride-free-enrique.apk.sha256)
+          gh release delete latest --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create latest dist/joyride-free-enrique.apk dist/joyride-free-enrique.apk.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Joyride Free Enrique (Latest Debug APK)" \
+            --notes "Full Joyride 2.0 feature set with free no-key Enrique cloud AI as the default provider; all original providers and ChatGPT Pro Skydive remain available." \
             --latest

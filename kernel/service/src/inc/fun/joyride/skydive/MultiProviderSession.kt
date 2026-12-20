@@ -104,6 +104,9 @@ internal class MultiProviderSession(
         }
         scope.launch {
             try {
+                if (activeConfig.optString("providerId") == "enrique") {
+                    activeConfig.put("baseUrl", ProviderConfig.refreshCloudEndpoint())
+                }
                 initKernel()
                 main.post {
                     owner.connected(voice = initialTask.isEmpty())

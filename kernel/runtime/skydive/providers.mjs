@@ -5,6 +5,18 @@
 import { SAFETY_REGISTERED_ACTION_TYPES } from './safety.mjs';
 
 export const PROVIDER_CATALOG = Object.freeze({
+  enrique: {
+    id: 'enrique',
+    name: 'Enrique Free Cloud AI',
+    shortName: 'Enrique Free',
+    kind: 'openai_compat',
+    requiresKey: false,
+    supportsVision: false,
+    defaultModel: 'aicode-local',
+    baseUrl: 'https://arbitrary-collapse-nuke-tenant.trycloudflare.com/v1/joyride/completions',
+    presets: ['aicode-local'],
+    keyHint: 'No API key — free cloud model with automatic ntfy URL resolution',
+  },
   gemini: {
     id: 'gemini',
     name: 'Google Gemini (Free API Tier)',

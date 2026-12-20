@@ -197,7 +197,7 @@ test('QuickJS concat loader yields undefined and executes multiCall via deliverR
   assert.strictEqual(listResult, undefined);
   assert.equal(typeof delivered, 'string');
   const parsedList = JSON.parse(delivered);
-  assert.equal(parsedList.length, 10);
+  assert.equal(parsedList.length, 11);
 
   const payload = JSON.stringify({ config: { providerId: 'offline_demo' }, observation: { ...obs, task: 'draw highlight' } });
   const stepResult = vm.runInNewContext(`deliverResult(globalThis.multiCall("prepareStep", ${JSON.stringify(payload)}));\nvoid 0;`, sandbox);

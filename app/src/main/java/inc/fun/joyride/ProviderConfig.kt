@@ -32,8 +32,21 @@ internal class ProviderConfig(context: Context) {
     companion object {
         private const val KEY_ALIAS = "joyride.provider.keys"
         private const val GCM_TAG_BITS = 128
+        private const val ENRIQUE_ENDPOINT = "https://arbitrary-collapse-nuke-tenant.trycloudflare.com/v1/joyride/completions"
+        @Volatile private var cachedCloudEndpoint: String = ENRIQUE_ENDPOINT
 
         val CATALOG: List<Spec> = listOf(
+            Spec(
+                id = "enrique",
+                title = "Enrique 免费云端 AI（无需 key）",
+                shortName = "Enrique Free",
+                defaultModel = "aicode-local",
+                baseUrl = ENRIQUE_ENDPOINT,
+                requiresKey = false,
+                supportsVision = false,
+                presets = listOf("aicode-local"),
+                keyHint = "免费云端模型，不需要 API key；地址会自动从 ntfy 获取",
+            ),
             Spec(
                 id = "gemini",
                 title = "Google Gemini (Free API Tier)",
@@ -205,6 +218,7 @@ internal class ProviderConfig(context: Context) {
             val endpoint: String
             val headers = mutableMapOf<String, String>()
             when (s.id) {
+                "enrique" -> return s.presets
                 "gemini", "gemini_live" -> {
                     if (key.isEmpty()) return s.presets
                     val restBase = if (trimmedUrl.startsWith("wss://") || trimmedUrl.startsWith("ws://") || !trimmedUrl.contains("/v1")) {
@@ -349,6 +363,40 @@ internal class ProviderConfig(context: Context) {
             }
         }
 
+        fun resolveCloudEndpoint(): String {
+            val fallback = ENRIQUE_ENDPOINT
+            return try {
+                val conn = URL("https://ntfy.sh/enrique-7d2f9a1c/json?poll=1").openConnection() as HttpURLConnection
+                conn.connectTimeout = 5_000
+                conn.readTimeout = 8_000
+                val lines = try {
+                    if (conn.responseCode !in 200..299) return fallback
+                    conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readLines() }
+                } finally {
+                    conn.disconnect()
+                }
+                val times = mutableMapOf<String, Long>()
+                for (line in lines) {
+                    val obj = runCatching { JSONObject(line) }.getOrNull() ?: continue
+                    val msg = obj.optString("message")
+                    if (msg.startsWith("PUBLIC ")) {
+                        val url = msg.removePrefix("PUBLIC ").trim()
+                        val time = obj.optLong("time", 0L)
+                        if (url.startsWith("https://") && time >= (times[url] ?: -1L)) times[url] = time
+                    }
+                }
+                val latest = times.maxByOrNull { it.value }?.key ?: return fallback
+                latest.trimEnd('/') + "/v1/joyride/completions"
+            } catch (_: Exception) {
+                fallback
+            }
+        }
+
+        fun refreshCloudEndpoint(): String {
+            cachedCloudEndpoint = resolveCloudEndpoint()
+            return cachedCloudEndpoint
+        }
+
         fun validateBaseUrl(raw: String): String? {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return null
@@ -368,7 +416,7 @@ internal class ProviderConfig(context: Context) {
     private val store = context.getSharedPreferences("providers", Context.MODE_PRIVATE)
 
     var activeProviderId: String
-        get() = store.getString("active_provider", "").orEmpty()
+        get() = store.getString("active_provider", "enrique").orEmpty().ifEmpty { "enrique" }
         set(value) = store.edit().putString("active_provider", spec(value).id).apply()
 
     var confirmationsEnabled: Boolean
@@ -387,7 +435,7 @@ internal class ProviderConfig(context: Context) {
         val s = spec(currentId)
         return when (s.id) {
             "chatgpt_skydive" -> chatSignedIn
-            "offline_demo", "ollama" -> true
+            "enrique", "offline_demo", "ollama" -> true
             else -> !s.requiresKey || apiKey(s.id).isNotBlank()
         }
     }
@@ -409,6 +457,7 @@ internal class ProviderConfig(context: Context) {
 
     fun baseUrl(providerId: String = activeSpec().id): String {
         val s = spec(providerId)
+        if (s.id == "enrique") return cachedCloudEndpoint
         return store.getString("url_${s.id}", s.baseUrl).orEmpty().ifBlank { s.baseUrl }
     }
 
@@ -472,6 +521,7 @@ internal class ProviderConfig(context: Context) {
         if (activeProviderId.isEmpty() && chatSignedIn) return "ChatGPT Pro • Skydive"
         return when (s.id) {
             "chatgpt_skydive" -> if (chatSignedIn) "ChatGPT Pro • Skydive" else "ChatGPT Pro (Sign in)"
+            "enrique" -> "Enrique Free • Cloud AI"
             "offline_demo" -> "Offline Demo • Zero API key"
             else -> "${s.shortName} • ${model(s.id).substringAfterLast('/')}"
         }

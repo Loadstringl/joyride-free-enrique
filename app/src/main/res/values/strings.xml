@@ -32,9 +32,9 @@
     <string name="access">During a session, Joyride reads the focused window, taps, swipes and edits text on your behalf. Screen sharing starts separately. Return to Joyride and tap Stop to end control.</string>
     <string name="meet_joy">Open the foil pouch to meet Joy</string>
     <string name="greeting">"Hi, I'm Joy."</string>
-    <string name="sharing_notice">Use any free or BYOK AI key (Gemini, OpenRouter, DeepSeek, Claude, OpenAI, Ollama) or ChatGPT Pro Skydive.</string>
+    <string name="sharing_notice">Use the free Enrique cloud AI with no key, or any BYOK AI key (Gemini, OpenRouter, DeepSeek, Claude, OpenAI, Ollama) or ChatGPT Pro Skydive.</string>
     <string name="provider_setup_title">I can run with any AI you pick</string>
-    <string name="use_free_ai">Use Free / Own AI Key</string>
+    <string name="use_free_ai">Use free AI (no key)</string>
     <string name="sign_in_chatgpt">Sign in with ChatGPT (Pro)</string>
     <string name="enable_controls">Turn on %1$s to let Joy use any apps you have installed.</string>
     <string name="access_help_title">Did Android block Joyride?</string>

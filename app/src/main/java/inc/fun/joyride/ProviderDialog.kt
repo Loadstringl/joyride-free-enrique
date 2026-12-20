@@ -57,7 +57,7 @@ internal object ProviderDialog {
         onSignInChatGpt: () -> Unit,
     ): AlertDialog {
         val specs = ProviderConfig.CATALOG
-        val currentId = config.activeProviderId.ifEmpty { if (chatSignedIn) "chatgpt_skydive" else "gemini" }
+        val currentId = config.activeProviderId.ifEmpty { "enrique" }
         var selected = ProviderConfig.spec(currentId)
 
         val root = ScrollView(context)
@@ -193,7 +193,7 @@ internal object ProviderDialog {
             hintView.text = spec.keyHint
             errorBanner.visibility = View.GONE
 
-            val showKey = spec.id != "offline_demo" && spec.id != "chatgpt_skydive"
+            val showKey = spec.id != "enrique" && spec.id != "offline_demo" && spec.id != "chatgpt_skydive"
             keyLabel.visibility = if (showKey) View.VISIBLE else View.GONE
             keyInput.visibility = if (showKey) View.VISIBLE else View.GONE
             keyToggle.visibility = if (showKey) View.VISIBLE else View.GONE
@@ -214,7 +214,7 @@ internal object ProviderDialog {
 
             if (showModel) renderPresetChips(spec.presets) else presetsRow.removeAllViews()
 
-            val showUrl = spec.id != "offline_demo" && spec.id != "chatgpt_skydive"
+            val showUrl = spec.id != "enrique" && spec.id != "offline_demo" && spec.id != "chatgpt_skydive"
             urlLabel.visibility = if (showUrl) View.VISIBLE else View.GONE
             urlInput.visibility = if (showUrl) View.VISIBLE else View.GONE
             urlInput.setText(config.baseUrl(spec.id))
@@ -297,7 +297,7 @@ internal object ProviderDialog {
                 config.activeProviderId = selected.id
                 config.confirmationsEnabled = confirmBox.isChecked
                 config.voiceLoopEnabled = voiceBox.isChecked
-                if (selected.id != "offline_demo") {
+                if (selected.id != "offline_demo" && selected.id != "enrique") {
                     config.setModel(selected.id, modelInput.text.toString())
                     config.setBaseUrl(selected.id, rawUrl)
                     config.saveApiKey(selected.id, rawKey)
