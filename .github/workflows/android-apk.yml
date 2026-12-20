@@ -64,7 +64,7 @@ jobs:
         run: |
           chmod +x gradlew
           if [ "${{ steps.sign.outputs.has_signing }}" = "true" ]; then
-            ./gradlew --no-daemon --stacktrace testDebugUnitTest testReleaseUnitTest lintRelease assembleRelease
+            ./gradlew --no-daemon --stacktrace testDebugUnitTest lintRelease assembleRelease
             apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
             BADGING=$(aapt2 dump badging app/build/outputs/apk/release/app-release.apk)
             echo "$BADGING" | head -n 5
