@@ -1,4 +1,4 @@
-package inc.fun.joyride
+package inc.`fun`.joyride
 
 import android.annotation.SuppressLint
 import android.os.Bundle
