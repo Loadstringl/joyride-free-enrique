@@ -13,7 +13,7 @@ export const PROVIDER_CATALOG = Object.freeze({
     requiresKey: false,
     supportsVision: true,
     defaultModel: 'aicode-fast',
-    baseUrl: 'https://drawing-invitation-helmet-payroll.trycloudflare.com/v1/joyride/completions',
+    baseUrl: 'https://out-delaware-conducted-southern.trycloudflare.com/v1/joyride/completions',
     presets: ['aicode-fast', 'aicode-vision', 'aicode-local'],
     keyHint: 'No API key — free screen-aware cloud AI with automatic ntfy URL resolution',
   },

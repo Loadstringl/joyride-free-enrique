@@ -7,6 +7,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 
 class CloudPlayActivity : ComponentActivity() {
     private lateinit var web: WebView
@@ -27,12 +28,12 @@ class CloudPlayActivity : ComponentActivity() {
             webChromeClient = WebChromeClient()
         }
         setContentView(web)
-        web.loadUrl("https://drawing-invitation-helmet-payroll.trycloudflare.com/play")
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        if (web.canGoBack()) web.goBack() else super.onBackPressed()
+        web.loadUrl("https://out-delaware-conducted-southern.trycloudflare.com/play")
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (web.canGoBack()) web.goBack() else finish()
+            }
+        })
     }
 
     override fun onDestroy() {
