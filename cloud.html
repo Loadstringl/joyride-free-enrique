@@ -15,11 +15,13 @@ async function go(){
     const text=await r.text();
     const msgs=text.split("\n").filter(Boolean).map(x=>{try{return JSON.parse(x)}catch{return null}}).filter(Boolean);
     const pub=[...msgs].reverse().map(x=>x.message||"").find(m=>m.startsWith("PUBLIC https://"));
-    document.getElementById("m").textContent=pub||"使用备用地址…";
-    location.replace((pub?pub.replace("PUBLIC ","").replace(/\/$/,""):FALLBACK.replace(/\/play$/,""))+"/play");
+    const base=(pub?pub.replace("PUBLIC ","").replace(/\/$/,""):FALLBACK.replace(/\/play$/,""));
+    const url=base+"/play?v="+Date.now();
+    document.getElementById("m").innerHTML=pub?('正在连接 '+base):('使用备用地址 <a href="'+url+'">点此打开</a>');
+    location.replace(url);
   }catch(e){
-    document.getElementById("m").textContent="使用备用地址…";
-    location.replace(FALLBACK);
+    document.getElementById("m").innerHTML='使用备用地址 <a href="'+FALLBACK+'">点此打开</a>';
+    location.replace(FALLBACK+"?v="+Date.now());
   }
 }
 go();
