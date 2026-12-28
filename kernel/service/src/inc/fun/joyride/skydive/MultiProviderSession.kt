@@ -12,6 +12,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
 import android.util.Log
 import android.view.Display
@@ -93,12 +94,21 @@ internal class MultiProviderSession(
     @Volatile private var busy = false
     @Volatile private var lastFailureReason: String? = null
     @Volatile private var lastSpokenLen = 0
+    @Volatile private var speaking = false
+    @Volatile private var speakingToken = ""
+    @Volatile private var lastTtsText = ""
 
     fun start() {
         main.post {
             tts = TextToSpeech(owner) { status ->
                 if (status == TextToSpeech.SUCCESS) {
                     tts?.language = Locale.getDefault()
+                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) { speaking = true }
+                        override fun onDone(utteranceId: String?) { speaking = false }
+                        override fun onError(utteranceId: String?) { speaking = false }
+                        override fun onStop(utteranceId: String?, interrupted: Boolean) { speaking = false }
+                    })
                 }
             }
         }
@@ -170,6 +180,27 @@ internal class MultiProviderSession(
             JSONObject(raw)
         }
 
+    fun submitTask(taskText: String) {
+        if (closed || taskText.isBlank()) return
+        main.post {
+            tts?.stop()
+            speaking = false
+            speech?.stop()
+            speech?.destroy()
+            speech = null
+            launchTask(taskText)
+        }
+    }
+
+    fun resumeVoice() {
+        if (closed || busy || !voiceLoop) return
+        main.post {
+            tts?.stop()
+            speaking = false
+            listenNextVoiceTurn()
+        }
+    }
+
     fun interrupt() {
         if (confirmOverlay.isShowing) return
         activeJob?.cancel()
@@ -183,8 +214,26 @@ internal class MultiProviderSession(
         }
     }
 
+    private fun isSelfEcho(text: String): Boolean {
+        val heard = text.lowercase().replace(Regex("[^a-z0-9\\u4e00-\\u9fff]+"), "")
+        val spoken = lastTtsText.lowercase().replace(Regex("[^a-z0-9\\u4e00-\\u9fff]+"), "")
+        if (heard.isEmpty() || spoken.isEmpty()) return false
+        if (heard == spoken || spoken.contains(heard) || heard.contains(spoken)) return true
+        val overlap = heard.toSet().intersect(spoken.toSet()).size.toDouble() / heard.toSet().size
+        return overlap > 0.75
+    }
+
     private fun launchTask(taskText: String) {
         if (closed || taskText.isBlank()) return
+        if (isSelfEcho(taskText)) {
+            main.postDelayed({ if (!closed && !busy) listenNextVoiceTurn() }, 400)
+            return
+        }
+        main.post { tts?.stop() }
+        speaking = false
+        speech?.stop()
+        speech?.destroy()
+        speech = null
         activeJob?.cancel()
         activeJob = scope.launch {
             executeGoal(taskText.trim())
@@ -206,6 +255,10 @@ internal class MultiProviderSession(
 
     private fun listenNextVoiceTurn() {
         if (closed || busy) return
+        if (speaking) {
+            main.postDelayed({ if (!closed && !busy) listenNextVoiceTurn() }, 350)
+            return
+        }
         if (owner.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             owner.showBanner("Allow mic in Joyride, or use Type task")
             return
@@ -246,6 +299,10 @@ internal class MultiProviderSession(
                 val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
                 if (spoken.isEmpty()) {
                     main.postDelayed({ if (!closed && !busy) listenNextVoiceTurn() }, 500)
+                    return
+                }
+                if (isSelfEcho(spoken)) {
+                    main.postDelayed({ if (!closed && !busy) listenNextVoiceTurn() }, 400)
                     return
                 }
                 if (spoken.equals("stop", ignoreCase = true) || spoken.equals("cancel", ignoreCase = true)) {
@@ -1232,8 +1289,20 @@ internal class MultiProviderSession(
 
     private fun speak(text: String) {
         if (closed || text.isBlank()) return
+        lastTtsText = text
+        speech?.stop()
+        speech?.destroy()
+        speech = null
+        val id = "joy-${System.nanoTime()}"
         main.post {
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "joy-${System.nanoTime()}")
+            if (tts == null) {
+                speaking = false
+                return@post
+            }
+            speaking = true
+            speakingToken = id
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+            main.postDelayed({ if (speakingToken == id) speaking = false }, text.length * 90L + 2500L)
         }
     }
 

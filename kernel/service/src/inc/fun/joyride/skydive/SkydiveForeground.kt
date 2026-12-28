@@ -68,6 +68,7 @@ class SkydiveForeground : android.app.Service() {
         }
         ax = access
         ax.dismissEndAlert()
+        JoyrideFloatControls.ensure(ax).updateStatus(true)
         val manager = getSystemService(NotificationManager::class.java)!!
         manager.createNotificationChannel(NotificationChannel("session", getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(this, 0, Intent(this, javaClass).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
@@ -112,6 +113,16 @@ class SkydiveForeground : android.app.Service() {
                 transport.getLong("skydiveCallMs"))
         } catch (_: Exception) { end("Could not start screen sharing. Check app control and try again.") }
         return START_NOT_STICKY
+    }
+
+    fun submitTask(text: String) {
+        if (active !== this) return
+        multi?.submitTask(text)
+    }
+
+    fun resumeVoice() {
+        if (active !== this) return
+        multi?.resumeVoice()
     }
 
     fun connected(voice: Boolean) {
@@ -292,6 +303,7 @@ class SkydiveForeground : android.app.Service() {
         val message = reason ?: "Session ended"
         if (reason != null && !pillShown && !accessDenied) Toast.makeText(this, reason, Toast.LENGTH_SHORT).show()
         Log.i("Joyride", "$message · $count usable frames · peak $peak in one second")
+        JoyrideFloatControls.instance?.updateStatus(false)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

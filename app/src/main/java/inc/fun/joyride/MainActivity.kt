@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
     private var accessStep = AccessStep.INTRO
     private var accessDenied = false
     private var widgetStart = false
+    private var floatTask: String? = null
     private var offerWidget = false
     private var pendingStart = false
     private var pendingTask = ""
@@ -104,6 +105,7 @@ class MainActivity : ComponentActivity() {
         controlsWait.deadline = savedInstanceState?.getLong("controlsDeadline") ?: 0L
         accessDenied = savedInstanceState?.getBoolean("accessDenied") == true
         widgetStart = savedInstanceState?.getBoolean("widgetStart") ?: isWidgetStart(intent)
+        floatTask = intent?.getStringExtra("float_task")
         val saved = savedInstanceState?.getString("page")?.let(Page::valueOf)
         show(when {
             live -> Page.HOME
@@ -629,12 +631,19 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         widgetStart = isWidgetStart(intent)
+        floatTask = intent.getStringExtra("float_task")
     }
 
     override fun onResume() {
         super.onResume()
         visible.value = this
         refresh()
+        floatTask?.let { task ->
+            floatTask = null
+            if (task.isEmpty()) startVoice() else startTypedTask(task)
+            finish()
+            return
+        }
         if (widgetStart) {
             widgetStart = false
             if (page == Page.HOME && !live && !pendingStart) {

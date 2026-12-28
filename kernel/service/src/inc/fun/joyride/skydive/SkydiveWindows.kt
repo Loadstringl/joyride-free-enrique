@@ -23,8 +23,10 @@ class SkydiveWindows : AccessibilityService() {
         // Restore Joy if Android killed the previous process before the session could end.
         StartWidget.refresh(this)
         MainActivity.update()
+        runCatching { JoyrideFloatControls.ensure(this) }
     }
     override fun onUnbind(intent: Intent): Boolean {
+        JoyrideFloatControls.instance?.close()
         dismissEndAlert()
         binding = null
         instance = null
