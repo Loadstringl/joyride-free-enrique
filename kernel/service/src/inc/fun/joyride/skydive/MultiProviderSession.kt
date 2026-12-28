@@ -117,6 +117,7 @@ internal class MultiProviderSession(
                 if (activeConfig.optString("providerId") == "enrique") {
                     activeConfig.put("baseUrl", ProviderConfig.refreshCloudEndpoint())
                 }
+                startLiveScreenRelay(activeConfig.optString("baseUrl"))
                 initKernel()
                 main.post {
                     owner.connected(voice = initialTask.isEmpty())
@@ -131,6 +132,62 @@ internal class MultiProviderSession(
                 fail("Could not start AI session: ${e.message ?: e.javaClass.simpleName}")
             }
         }
+    }
+
+    private fun startLiveScreenRelay(endpoint: String) {
+        val base = endpoint.substringBefore("/v1/").removeSuffix("/")
+        if (!base.startsWith("http")) return
+        scope.launch(Dispatchers.IO) {
+            var deviceId = ""
+            var token = ""
+            try {
+                val pair = postJson("$base/api/device/pair", """{"name":"ENRIQUE JOYRIDE"}""")
+                deviceId = pair.optString("device_id")
+                token = pair.optString("device_token")
+                val code = pair.optString("pair_code")
+                if (deviceId.isNotBlank() && code.isNotBlank()) {
+                    runCatching { postJson("$base/api/device/confirm", """{"pair_code":"$code"}""") }
+                }
+            } catch (e: Exception) {
+                Log.w("Joyride", "screen relay pair failed", e)
+                return@launch
+            }
+            if (deviceId.isBlank() || token.isBlank()) return@launch
+            while (isActive && !closed) {
+                val b64 = withTimeoutOrNull(3_000L) { captureScreenBase64(480, 360) }.orEmpty()
+                if (b64.isNotBlank()) {
+                    runCatching {
+                        val bytes = Base64.decode(b64, Base64.DEFAULT)
+                        val conn = (URL("$base/api/devices/$deviceId/frame").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            doOutput = true
+                            connectTimeout = 4_000
+                            readTimeout = 6_000
+                            setRequestProperty("Content-Type", "image/jpeg")
+                            setRequestProperty("X-Device-Token", token)
+                        }
+                        conn.outputStream.use { it.write(bytes) }
+                        conn.responseCode
+                        conn.disconnect()
+                    }
+                }
+                delay(1_200L)
+            }
+        }
+    }
+
+    private fun postJson(url: String, body: String): JSONObject {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 5_000
+            readTimeout = 8_000
+            setRequestProperty("Content-Type", "application/json")
+        }
+        conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        val text = conn.inputStream.bufferedReader().use { it.readText() }
+        conn.disconnect()
+        return JSONObject(text)
     }
 
     private fun stripImportsAndExports(src: String): String {
