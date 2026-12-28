@@ -185,7 +185,7 @@ internal class MultiProviderSession(
         main.post {
             tts?.stop()
             speaking = false
-            speech?.stop()
+            speech?.cancel()
             speech?.destroy()
             speech = null
             launchTask(taskText)
@@ -231,7 +231,7 @@ internal class MultiProviderSession(
         }
         main.post { tts?.stop() }
         speaking = false
-        speech?.stop()
+        speech?.cancel()
         speech?.destroy()
         speech = null
         activeJob?.cancel()
@@ -1290,7 +1290,7 @@ internal class MultiProviderSession(
     private fun speak(text: String) {
         if (closed || text.isBlank()) return
         lastTtsText = text
-        speech?.stop()
+        speech?.cancel()
         speech?.destroy()
         speech = null
         val id = "joy-${System.nanoTime()}"
