@@ -24,8 +24,10 @@ class SkydiveWindows : AccessibilityService() {
         StartWidget.refresh(this)
         MainActivity.update()
         runCatching { JoyrideFloatControls.ensure(this) }
+        runCatching { CloudPhoneBridge(this).start() }
     }
     override fun onUnbind(intent: Intent): Boolean {
+        CloudPhoneBridge.instance?.close()
         JoyrideFloatControls.instance?.close()
         dismissEndAlert()
         binding = null
