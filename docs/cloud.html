@@ -1,28 +1,29 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ENRIQUE CLOUD PLAY · 连接中</title>
+<title>ENRIQUE CLOUD</title>
 <style>
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:#080b12;color:#eef3ff;font:16px system-ui,sans-serif}
-.box{text-align:center;padding:24px}.b{color:#19c3a0;font-size:20px;font-weight:800}.m{color:#94a4c2;margin-top:8px}
-a{color:#19c3a0}
-</style></head><body><div class="box"><div class="b">ENRIQUE CLOUD PLAY</div>
-<div class="m" id="m">正在读取云端地址…</div></div>
+.box{text-align:center;padding:24px;max-width:520px}.b{font-size:24px;font-weight:800;color:#19c3a0}.m{color:#94a4c2;margin:10px 0 22px;font-size:13px}
+.row{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}a.btn{background:#142033;border:1px solid #2b3d5c;color:#eef3ff;text-decoration:none;border-radius:12px;padding:16px 22px;font-weight:700;display:block;min-width:180px}
+a.btn:hover{border-color:#19c3a0}a small{display:block;color:#94a4c2;font-weight:400;margin-top:5px}
+</style></head><body><div class="box"><div class="b">ENRIQUE CLOUD</div>
+<div class="m" id="m">正在读取云端地址…</div>
+<div class="row"><a class="btn" id="phone" href="#">云手机<small>像 Redfinger · 远程屏幕与控制</small></a>
+<a class="btn" id="play" href="#">云游戏<small>免登录开源游戏 · WebRTC</small></a></div></div>
 <script>
-const FALLBACK="https://todd-sms-breakdown-sku.trycloudflare.com/play";
+const FALLBACK="https://cat-christopher-oxford-visitor.trycloudflare.com";
 async function go(){
+  let base=FALLBACK,pub="";
   try{
     const r=await fetch("https://ntfy.sh/enrique-7d2f9a1c/json?poll=1",{cache:"no-store"});
     const text=await r.text();
     const msgs=text.split("\n").filter(Boolean).map(x=>{try{return JSON.parse(x)}catch{return null}}).filter(Boolean);
-    const pub=[...msgs].reverse().map(x=>x.message||"").find(m=>m.startsWith("PUBLIC https://"));
-    const base=(pub?pub.replace("PUBLIC ","").replace(/\/$/,""):FALLBACK.replace(/\/play$/,""));
-    const url=base+"/play?v="+Date.now();
-    document.getElementById("m").innerHTML=pub?('正在连接 '+base):('使用备用地址 <a href="'+url+'">点此打开</a>');
-    location.replace(url);
-  }catch(e){
-    document.getElementById("m").innerHTML='使用备用地址 <a href="'+FALLBACK+'">点此打开</a>';
-    location.replace(FALLBACK+"?v="+Date.now());
-  }
+    pub=[...msgs].reverse().map(x=>x.message||"").find(m=>m.startsWith("PUBLIC https://"))||"";
+    if(pub)base=pub.replace("PUBLIC ","").replace(/\/$/,"");
+  }catch(e){}
+  document.getElementById("m").textContent=(pub?"在线 ":"备用 ")+base;
+  document.getElementById("phone").href=base+"/cloudphone";
+  document.getElementById("play").href=base+"/play";
 }
 go();
 </script></body></html>
